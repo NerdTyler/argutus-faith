@@ -1,0 +1,57 @@
+# ArgutusFaith 1.0.0 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # drift/prophet/censure processed here, Detroit time (house watermark pattern)
+
+founding:
+  cost: 500                      # from the founder's Vault balance; WAIVED by the Theocracy privilege (§F9)
+
+temples:
+  cost-shrine: 100
+  cost-temple: 300
+  cost-cathedral: 1000
+
+switching:
+  cooldown-days: 30              # §F9 standard minimum between state-faith changes
+  fascist-cooldown-days: 14      # §F10: the church serves at the state's pleasure
+  presence-percent: 10           # §F9 presence condition: >= this % of citizens adherent, OR a temple
+  rededication-cost-per-temple: 100   # per registered temple, from the faction treasury; unpaid temples stay CONTESTED
+  shock-days: 14                 # abandoned-faithful window (§F9) — NPCs reads switchShockUntil
+
+settlement:
+  forced-freedom-days: 30        # §F11.4 FORCED_FREEDOM lock term
+  reparations-percent: 10        # §F11.4 REPARATIONS: % of loser treasury, split across the faith's factions
+
+warfare:
+  persecution-cb-threshold: 100  # §F11.1 persecution points for a formal CB
+  persecution-window-days: 30
+
+drift:
+  temple-percent-per-day: 0.15   # SLOW by design (§F8: %/week scale) — progress points toward conversion
+  missionary-percent-per-day: 0.02
+
+prophet:
+  daily-chance: 0.03             # ~1 per server per month (§F1)
+  min-citizens-of-faith: 5
+
+hierarchy:
+  censure-per-war-day: 5         # §F10 Theocracy censure accrual while at war with a violated tenet
+  fascist-schism-daily-chance: 0.02
+
+# Seeded world religions (§F1) — created once, only when the registry is empty.
+seeded-religions:
+  - id: harvest_mother
+    name: "The Harvest Mother"
+    tenets: [HARVEST, SUN]
+    proselytizing: true
+  - id: deep_call
+    name: "The Deep Call"
+    tenets: [SEA, DARKNESS]
+    proselytizing: false
+  - id: smiths_creed
+    name: "The Smith's Creed"
+    tenets: [CRAFT, WEALTH]
+    proselytizing: true
+  - id: pale_vigil
+    name: "The Pale Vigil"
+    tenets: [DEATH, UNDEATH]
+    proselytizing: false
