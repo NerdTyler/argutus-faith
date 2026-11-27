@@ -566,3 +566,14 @@ commands) IN ADDITION, not instead. Controller parity rides on the
 GUI side. Every release report carries an interface-parity line per
 plugin; an exception is named explicitly as parity debt with the
 release that closes it — silence is not a waiver.
+
+CROSS-REF (2026-11-27, Races subrace redesign): the Undeath
+tenet and the Death Sanctified synergy read the SUBRACE layer
+(Races SPEC, Subraces section): an "undead citizen" is a
+citizen of any base race carrying the VAMPIRE subrace; an
+undead ethnostate = a VAMPIRE EFFECTIVE-RACE majority under
+SUBRACE UNITY (Races SPEC: effective race = Vampire subrace
+if present, else base race — one shared function).
+Systematic FORCED CURING of co-religionists (curing a prisoner
+citizen's subrace against their will, at scale) is PERSECUTION
+EVIDENCE for the §F11 religious-war CB list.
