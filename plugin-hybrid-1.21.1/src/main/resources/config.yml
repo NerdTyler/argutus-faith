@@ -41,17 +41,27 @@ hierarchy:
 seeded-religions:
   - id: harvest_mother
     name: "The Harvest Mother"
+    marriage: monogamous
     tenets: [HARVEST, SUN]
     proselytizing: true
   - id: deep_call
     name: "The Deep Call"
+    marriage: monogamous
     tenets: [SEA, DARKNESS]
     proselytizing: false
   - id: smiths_creed
     name: "The Smith's Creed"
+    marriage: monogamous
     tenets: [CRAFT, WEALTH]
     proselytizing: true
   - id: pale_vigil
     name: "The Pale Vigil"
+    marriage: monogamous
     tenets: [DEATH, UNDEATH]
     proselytizing: false
+
+# Marriage doctrines for player-founded religions (Tyler 2026-11-27): a founder
+# modeling a plural-marriage faith sets their religion id to true here (the
+# founding GUI gains an explicit doctrine slot in a follow-on; default is
+# monogamous). Seeded religions carry their doctrine in seeded-religions above.
+marriage-doctrines: {}

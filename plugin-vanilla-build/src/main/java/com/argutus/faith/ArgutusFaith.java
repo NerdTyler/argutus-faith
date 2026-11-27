@@ -61,6 +61,7 @@ public final class ArgutusFaith extends JavaPlugin {
     // ---------------------------------------------------------- public API
 
     public String stateFaithOf(UUID factionId) { return manager.stateFaithOf(factionId); }
+    public boolean marriageDoctrinePlural(String religionId) { return manager.marriageDoctrinePlural(religionId); }
     public String majorityFaithOf(UUID factionId) { return manager.majorityFaithOf(factionId); }
     public String religionName(String id) { return manager.religionName(id); }
     public boolean isHolySiteHeldBy(String religionId, UUID factionId) { return manager.isHolySiteHeldBy(religionId, factionId); }

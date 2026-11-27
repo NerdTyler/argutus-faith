@@ -37,6 +37,7 @@ import java.util.UUID;
  * consumers (Factions, NPCs).
  */
 public final class FaithManager {
+    private final java.util.Map<String, Boolean> pluralDoctrines = new java.util.HashMap<>();
     private final JavaPlugin plugin;
     private final FactionsHook factions;
     private final NpcsHook npcs;
@@ -84,6 +85,7 @@ public final class FaithManager {
             if (id.isEmpty()) continue;
             List<String> tenets = new ArrayList<>();
             if (raw.get("tenets") instanceof List<?> l) for (Object o : l) tenets.add(String.valueOf(o).toUpperCase());
+            pluralDoctrines.put(id, "plural".equalsIgnoreCase(String.valueOf(raw.get("marriage"))));
             Religion r = new Religion(id, raw.get("name") == null ? id : String.valueOf(raw.get("name")), "SEEDED", "",
                     tenets, Boolean.TRUE.equals(raw.get("proselytizing")), System.currentTimeMillis());
             data.religions.put(id, r);
@@ -227,6 +229,14 @@ public final class FaithManager {
      * sets the state faith (faith and faction born together, §F9).
      * Returns the new religion id, or "FAILED: ...".
      */
+    /** Marriage doctrine (Tyler 2026-11-27): plural where the faith's doctrine says so; default monogamous. */
+    public boolean marriageDoctrinePlural(String religionId) {
+        if (religionId == null) return false;
+        Boolean b = pluralDoctrines.get(religionId);
+        if (b != null) return b;
+        return cfg().getBoolean("marriage-doctrines." + religionId, false);
+    }
+
     public String foundReligion(String name, List<String> tenets, boolean proselytizing,
                                 String founderType, String founderId, UUID factionId, boolean usePrivilege) {
         if (name == null || name.isBlank()) return "FAILED: name required";
