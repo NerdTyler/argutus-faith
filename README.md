@@ -21,6 +21,22 @@ ArgutusFactions. Optional unlocks:
   Theocracy founding privilege to any Theocracy that has never held
   a state faith.
 
+## Status (2026-11-28): v1.2.1 — IMPLEMENTED (staged, not yet deployed)
+
+- **Load-order hook fix (the ArgutusNpcs 1.3.3 pattern):** live logs
+  on both servers showed the Factions hook dying at Faith's enable
+  (`Cannot invoke "Object.getClass()" because "this.manager" is
+  null`) because ArgutusFactions enables ~1s AFTER Faith (circular
+  softdepend) and 1.2.0 cached that failure permanently —
+  faction-dependent systems stayed OFF all session. The Factions and
+  Npcs hooks now treat a not-yet-enabled peer / null manager as
+  TRANSIENT (no latch, retry on next use, log-once guards) and cache
+  only success or a genuine signature failure; a delayed post-enable
+  re-check runs the §F12 migration in the same boot once the hook
+  resolves, and the "running WITHOUT ArgutusFactions" warning now
+  fires only on genuine absence. Races/Artifacts/Vault hooks audited:
+  they already avoid the latch (see 1.2.1 notes in the hook sources).
+
 ## Status (2026-11-27): v1.2.0 — IMPLEMENTED (staged, not yet deployed)
 
 - **Pilgrimage (§F13) + the Blessing (Races SPEC Door 3):** declared
@@ -69,8 +85,8 @@ ArgutusFactions. Optional unlocks:
 
 ## Builds
 
-- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.2.0`
-- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.2.0-hybrid1`
+- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.2.1`
+- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.2.1-hybrid1`
 
 Build (per variant, from its directory):
 

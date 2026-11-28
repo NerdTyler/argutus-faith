@@ -56,25 +56,54 @@ public final class NpcsHook {
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
+    private boolean absentWarned;
+    private boolean notReadyWarned;
+
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
             if (plugin == null) {
-                logger.info("ArgutusNpcs not present - citizen-level faith effects are OFF (factions-only mode, FAITH-SPEC §F12).");
+                // Transient (plugin load order) until proven absent: do NOT cache
+                // this outcome - a later call must retry. Log once only.
+                if (!absentWarned) {
+                    absentWarned = true;
+                    logger.info("ArgutusNpcs not present (yet) - citizen-level faith effects are OFF (factions-only mode, FAITH-SPEC §F12).");
+                }
                 return false;
             }
-            try { manager = plugin.getClass().getMethod("manager").invoke(plugin); }
-            catch (NoSuchMethodException e) {
-                Field f = plugin.getClass().getDeclaredField("manager");
-                f.setAccessible(true);
-                manager = f.get(plugin);
+            Object mgrObj = null;
+            if (plugin.isEnabled()) {
+                try { mgrObj = plugin.getClass().getMethod("manager").invoke(plugin); }
+                catch (NoSuchMethodException e) {
+                    Field f = plugin.getClass().getDeclaredField("manager");
+                    f.setAccessible(true);
+                    mgrObj = f.get(plugin);
+                }
             }
-            if (manager == null) return false;
+            if (mgrObj == null) {
+                // Enable-order race: ArgutusNpcs loaded but not yet enabled (its
+                // manager is built in its onEnable) - TRANSIENT, not a hook
+                // failure: return false WITHOUT setting resolved so the next call
+                // retries. (1.2.1 fix: 1.2.0 latched this permanently, the same
+                // load-order trap as the Factions hook.)
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusNpcs present but not enabled yet - citizen census hook will retry.");
+                }
+                return false;
+            }
+            manager = mgrObj;
             recordsMethod = manager.getClass().getMethod("records");
             Object probe = recordsMethod.invoke(manager);
-            if (!(probe instanceof Collection<?> col)) return false;
+            if (!(probe instanceof Collection<?> col)) {
+                // Manager live but its census shape is wrong - a genuine
+                // signature problem; this outcome IS cached.
+                logger.warning("ArgutusNpcs records() did not return a Collection - citizen-level effects OFF (factions-only mode).");
+                resolved = true;
+                ok = false;
+                return false;
+            }
             Class<?> recClass = null;
             for (Object o : col) { if (o != null) { recClass = o.getClass(); break; } }
             if (recClass == null) { // empty census: resolve record class by name
@@ -91,11 +120,15 @@ public final class NpcsHook {
             try { rRace = recClass.getMethod("race"); } catch (NoSuchMethodException ignored) { rRace = null; }
             try { rSubrace = recClass.getMethod("subrace"); } catch (NoSuchMethodException ignored) { rSubrace = null; }
             try { rEntityRef = recClass.getMethod("entityRef"); } catch (NoSuchMethodException ignored) { rEntityRef = null; }
+            resolved = true;
             ok = true;
             logger.info("ArgutusNpcs hooked - citizen faith census live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            // Genuine failure with a non-null manager in hand (real signature
+            // problem) - this outcome IS cached.
             logger.warning("ArgutusNpcs hook failed (" + e.getMessage() + ") - citizen-level effects OFF (factions-only mode).");
+            resolved = true;
             ok = false;
             return false;
         }

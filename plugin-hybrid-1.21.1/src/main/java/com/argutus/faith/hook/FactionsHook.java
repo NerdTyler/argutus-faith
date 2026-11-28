@@ -42,17 +42,39 @@ public final class FactionsHook {
 
     public FactionsHook(Logger logger) { this.logger = logger; }
 
+    private boolean absentWarned;
+    private boolean notReadyWarned;
+
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
             if (plugin == null) {
-                logger.warning("ArgutusFactions not present - ArgutusFaith faction-dependent systems are OFF "
-                        + "(settlement, temples-by-claim, wars). Install ArgutusFactions to enable them.");
+                // Transient (plugin load order) until proven absent: do NOT cache
+                // this outcome - a later call must retry. Log once only.
+                if (!absentWarned) {
+                    absentWarned = true;
+                    logger.warning("ArgutusFactions not present (yet) - ArgutusFaith faction-dependent systems are OFF "
+                            + "(settlement, temples-by-claim, wars). Install ArgutusFactions to enable them.");
+                }
                 return false;
             }
-            manager = plugin.getClass().getMethod("manager").invoke(plugin);
+            // Load-order race (circular softdepend): Factions may be loaded but
+            // not yet enabled, so its manager is still null. That is TRANSIENT,
+            // not a hook failure - return false WITHOUT setting resolved, so the
+            // next call retries once Factions has enabled. (1.2.1 fix, mirroring
+            // ArgutusNpcs 1.3.3: 1.2.0 and earlier cached this NPE permanently -
+            // "this.manager is null" at Faith's enable, Factions enabling ~1s
+            // later - and the hook never recovered for the whole session.)
+            Object mgrObj = plugin.isEnabled() ? plugin.getClass().getMethod("manager").invoke(plugin) : null;
+            if (mgrObj == null) {
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusFactions present but not enabled yet - faction hook will retry.");
+                }
+                return false;
+            }
+            manager = mgrObj;
             Class<?> mgr = manager.getClass();
             factionOfMethod = mgr.getMethod("factionOf", UUID.class);
             byIdMethod = mgr.getMethod("byId", UUID.class);
@@ -70,11 +92,15 @@ public final class FactionsHook {
             try { fCompositionStatus = factionClass.getMethod("compositionStatus"); } catch (NoSuchMethodException ignored) {}
             try { fCompositionRace = factionClass.getMethod("compositionRace"); } catch (NoSuchMethodException ignored) {}
             try { fCursedActive = factionClass.getMethod("cursedActive"); } catch (NoSuchMethodException ignored) {}
+            resolved = true;
             ok = true;
             logger.info("ArgutusFactions hooked - claims/government/treasury layer live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            // Genuine failure with a non-null manager in hand (real signature
+            // problem) - this outcome IS cached.
             logger.warning("ArgutusFactions hook failed (" + e.getMessage() + ") - faction-dependent systems OFF.");
+            resolved = true;
             ok = false;
             return false;
         }

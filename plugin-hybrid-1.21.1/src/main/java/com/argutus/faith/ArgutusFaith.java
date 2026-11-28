@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * ArgutusFaith 1.2.0 — a FOURTH stack addon (FAITH-SPEC.md): religion
+ * ArgutusFaith 1.2.1 — a FOURTH stack addon (FAITH-SPEC.md): religion
  * for the Argutus world. Separate jar, softdepends on ArgutusFactions /
  * ArgutusNpcs / ArgutusCompanies / Vault and degrades gracefully:
  * no Factions -> faction systems off; no NPCs -> factions-only mode
@@ -26,6 +26,13 @@ import java.util.UUID;
  * censurePressure, compositionBand, synergyFlags, pendingRemnants,
  * recentEvents, switchShockUntil, pendingCurePrestige,
  * consumeCurePrestige (1.1.0 cure rite — for the future Crown plugin).
+ *
+ * 1.2.1: load-order hook fix (the ArgutusNpcs 1.3.3 pattern) — the
+ * Factions and Npcs hooks no longer latch a not-yet-enabled peer as a
+ * permanent failure; they retry until the peer's manager exists and
+ * cache only genuine signature failures. A delayed post-enable
+ * re-check runs the §F12 migration in the same boot once the Factions
+ * hook resolves.
  *
  * 1.2.0 additions (§F13 pilgrimage + the blessing): isBlessed,
  * blessingExpiryMillis (THE Races anti-transmission seam — exact
@@ -53,6 +60,16 @@ public final class ArgutusFaith extends JavaPlugin {
         manager = new FaithManager(this, factions, npcs, vault, races);
         manager.enable();
         manager.startScheduler();
+        // 1.2.1: on the current load order ArgutusFactions enables AFTER
+        // Faith, so the §F12 migration scan inside enable() ran while the
+        // Factions hook was still pending. Re-check shortly after startup
+        // (house pattern: ArgutusNpcs' deferred seed) so the migration
+        // lands in the same boot once the hook resolves; per-use retry in
+        // the hooks covers every other faction-dependent path, and the
+        // daily cycle re-runs the migration regardless.
+        getServer().getScheduler().runTaskLater(this, () -> {
+            if (factions.available()) manager.runMigration();
+        }, 200L);
         FaithHub hub = new FaithHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
         getServer().getPluginManager().registerEvents(
@@ -65,7 +82,12 @@ public final class ArgutusFaith extends JavaPlugin {
         getLogger().info("ArgutusFaith enabled - factionsHook=" + fOk + ", npcsHook=" + nOk + ", racesHook=" + rOk
                 + ", religions=" + manager.religions().size()
                 + (nOk ? "" : " (factions-only mode: citizen effects no-op)"));
-        if (!fOk) getLogger().warning("ArgutusFaith running WITHOUT ArgutusFactions: settlement/temple/war systems disabled.");
+        // Warn only on genuine absence: a present-but-not-yet-enabled
+        // Factions is transient (the hook logs its own retry line and
+        // resolves moments later), and a genuine signature failure is
+        // already warned by the hook itself.
+        if (!fOk && getServer().getPluginManager().getPlugin("ArgutusFactions") == null)
+            getLogger().warning("ArgutusFaith running WITHOUT ArgutusFactions: settlement/temple/war systems disabled.");
     }
 
     @Override

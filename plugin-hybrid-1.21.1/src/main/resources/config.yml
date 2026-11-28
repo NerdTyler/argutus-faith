@@ -1,4 +1,4 @@
-# ArgutusFaith 1.2.0 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
+# ArgutusFaith 1.2.1 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
 timezone: "America/Detroit"
 daily-reset-time: "04:00"        # drift/prophet/censure processed here, Detroit time (house watermark pattern)
 
