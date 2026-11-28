@@ -21,7 +21,26 @@ ArgutusFactions. Optional unlocks:
   Theocracy founding privilege to any Theocracy that has never held
   a state faith.
 
-## Status (2026-11-27): v1.0.0 — IMPLEMENTED
+## Status (2026-11-27): v1.2.0 — IMPLEMENTED (staged, not yet deployed)
+
+- **Pilgrimage (§F13) + the Blessing (Races SPEC Door 3):** declared
+  journeys to holy sites / relic temples (600-block minimum, per-leg on
+  a grand circuit), honest travel enforced (R50 — fast/mod travel
+  VOIDS), R48 dual close-outs (home-faction land OR kneel at a home
+  altar), R51 theater (bridge + Gazette via `pendingTheater()`),
+  citizen pilgrims on daily-cycle transit with caps, pilgrim
+  protection + PILGRIM KILL at 2× feeding the persecution ledger,
+  R53 kindred-faith occupied holy sites (schism kinship OR tenet
+  overlap ≥ 0.75 of the smaller set), and the R49 provisional cure:
+  CURED-UNCONFIRMED on every cure, a 30-day confirmation deadline,
+  and the staged relapse (STIRRING → THIRST → SHADOW → FULL RELAPSE,
+  one stage per 7 days; confirmation before the final stage re-seals
+  the cure). The **blessing** rite (cure rails: priest present,
+  offering into the temple, 25 / 30 days) sets the state Races reads
+  through `ArgutusFaith#isBlessed(UUID)` / `blessingExpiryMillis(UUID)`
+  — while it holds, accidental vampirism cannot take root.
+- v1.1.0: the vampire cure rite (temple tiers by affliction age,
+  faith posture, Theocracy prestige seam for Crown).
 
 - Religion registry (seeded world faiths + player/NPC founding,
   2 tenets, proselytizing stance, heresy branches, Cult of the State).
@@ -50,8 +69,8 @@ ArgutusFactions. Optional unlocks:
 
 ## Builds
 
-- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.0.0`
-- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.0.0-hybrid1`
+- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.2.0`
+- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.2.0-hybrid1`
 
 Build (per variant, from its directory):
 
@@ -67,4 +86,11 @@ export MAVEN_OPTS="-Djava.net.preferIPv4Stack=true"
 The unit tests per variant cover the pure logic (composition bands,
 drift, synergy flags, persecution/apostasy windows, the switching
 gate matrix + cooldowns, the §F12 migration + privilege lifecycle,
-every §F11.4 settlement term, and the store codec round-trip).
+every §F11.4 settlement term, the store codec round-trip, and —
+1.2.0 — the §F13.13 pilgrimage suite: destination eligibility +
+shrine-relic exception, the distance gate, displacement-void
+classification, cooldown/one-active invariants, ledger caps, the
+R49 deadline clock + relapse cadence + confirmation halt, the R53
+similarity rule, protection classification, citizen transit phases,
+certainty drift composition, blessing duration/transmission gate,
+and the pilgrim-state codec round-trips).

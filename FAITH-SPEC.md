@@ -577,3 +577,749 @@ if present, else base race — one shared function).
 Systematic FORCED CURING of co-religionists (curing a prisoner
 citizen's subrace against their will, at scale) is PERSECUTION
 EVIDENCE for the §F11 religious-war CB list.
+
+
+## F13. Pilgrimage — the road is the rite (Tyler approved the system 2026-11-27; DESIGN chapter — implementation wave to be scheduled; all numbers DESIGN DEFAULTS awaiting Tyler / the balance audit)
+
+(Appended at file end per this file's convention; nothing above
+is renumbered. §F11's holy-site registry, §F2's drift and the
+Races SPEC's cure are the load-bearing citations — this chapter
+defines the pilgrimage side of each contract and redefines
+nothing on the other side.)
+
+### F13.1 What a pilgrimage is
+
+A **pilgrimage** is a single, declared journey: a believer
+travels — physically, in the world — from a home temple of
+their faith to a **holy site of the same faith** (§F13.2), and
+on arrival performs the **rite** at the site's altar. Departure
+declared, road walked, rite performed: that is the whole act.
+There is no pilgrimage meter to feed, no daily devotion to
+maintain, no progress bar that decays — a pilgrimage is one
+journey, undertaken rarely, and the no-maintenance law applies
+to it in full: between pilgrimages the system asks nothing of
+anyone.
+
+**Who may go.** Any adherent of a faith: a **player** who has
+declared the faith (§F6 — affiliation is voluntary and
+self-declared) or a **citizen** whose FAITH field (§F2) names
+it. The faithless cannot pilgrimage — no faith, no site, no
+rite; they can still travel anywhere as tourists (§F13.9). A
+pilgrim's destination faith is their faith **at departure**;
+converting mid-road does not retarget the journey (§F13.9).
+
+**One at a time.** A person holds at most one ACTIVE
+pilgrimage. Starting one is a deliberate act (the departure
+rite, §F13.3), abandoning one is free and unpunished (the road
+simply ends; no record beyond the Annals-quiet fact that no
+completion followed), and completing one starts the cooldown
+(§F13.6) — pilgrimage is a major act, not a rotation.
+
+### F13.2 Destinations — holy sites and relic temples
+
+A valid destination is a place already sacred in the registry,
+never a place a player merely nominates:
+
+- **Holy sites (§F11.1, cited):** the faith's FOUNDING TEMPLE
+  and its highest-tier CATHEDRAL(S), as registered in the Faith
+  registry at founding/raising. The registry is public — a
+  pilgrim always knows where their faith's sites are.
+- **Relic temples:** a temple of the pilgrim's faith where a
+  RELIC of that faith rests (Artifacts §A1.2 class RELIC, §A5.2
+  — Artifacts supplies the single fact "relic of this faith
+  rests here" through its hook; Faith reads it). A relic is a
+  destination's DRAW: the founding temple is where the faith
+  began, but the cathedral housing the saint's remains is where
+  the faithful actually walk to. A relic that moves (theft,
+  ransom, transfer — Artifacts §A7/§A8) moves the destination
+  with it; the pilgrimage targets the relic's CURRENT home
+  temple, re-validated at the rite (§F13.5).
+
+**Tier floor.** Destinations are temple-tier or above by
+construction: founding happens at a tier-2+ temple (§F1) and
+cathedrals are the top tier (§F3). A SHRINE is never a
+destination — the road must lead somewhere that matters. A
+relic resting in a shrine-tier temple (a canonization at a
+small temple, Artifacts §A3.2) makes that temple a valid
+destination anyway — the relic outranks the tier; flagged here
+as a deliberate exception, not an oversight.
+
+**The cathedral case.** A cathedral raised as a Great Project
+(NPCs §30.2 item 3) becomes a holy site on completion (the
+§F11.1 registry rule — highest-tier cathedrals register at
+raising). **Pilgrim traffic is the cathedral project's payoff:**
+§30 builds the monument; this chapter is the road that fills
+it. A faction that raises a cathedral and hosts a relic owns
+the faith's greatest draw, and §F13.5's offerings and visitor
+spending are the return on the project's staged bill.
+
+### F13.3 The route — declaration, distance, honest travel
+
+- **Departure.** The pilgrim declares at a **home temple**: any
+  temple (shrine-tier suffices to START — the road begins at
+  your local altar) of their own faith, via the departure rite
+  (GUI or command, §F13.11). The declaration records: pilgrim,
+  faith, home temple, chosen destination, departure day. A
+  player with no reachable home temple of their faith may
+  declare at any temple of their faith anywhere — the record
+  names wherever they actually knelt.
+- **Minimum distance.** The destination must be at least
+  `pilgrimage.min-distance` (default **600 blocks**, straight-
+  line between the home temple and the destination) from the
+  declaration point, and may not BE the home temple. A shrine
+  next door does not count; the road is the rite. Distance is
+  checked at declaration (an ineligible destination is refused
+  in the GUI with the distance shown — informed confirm, never
+  a silent no) and re-checked at the rite.
+- **Honest travel.** The journey is real traversal: walking,
+  riding, the roads and highways (§24.6 transport network,
+  NPCs §30 highways), ports and ships — the network exists to
+  be ridden, and using it is intended, exactly as missionaries
+  ride it (§F2). What voids a pilgrimage is **instantaneous
+  displacement**: a position jump beyond
+  `pilgrimage.teleport-jump-blocks` (default 100) in a single
+  tick with no transport-network cause (no port/ship/rail
+  transit state) breaks the journey — the pilgrimage lapses
+  (not a completion, no penalty, may be re-declared). **Fast
+  travel is not a transport cause (R50, Tyler 2026-11-27:
+  "Fast travel voids it, not spiritual at all"):** waystones,
+  waypoint mods, home/bed teleports, admin teleports — any
+  displacement that is not traversal of the world by foot,
+  hoof, hull or the cited network VOIDS the journey, explained
+  or not; a mod's travel feature does not become legitimate
+  by being installed. The rule is stated against the
+  displacement, not the command, so any future travel system
+  that moves a player without traversal voids the same way.
+  Config may relax the rule to a warning for servers that want
+  loose enforcement — the default is strict, by Tyler's word:
+  the road is the rite, and a road not walked is not walked.
+- **Death en route.** The pilgrimage ends (lapsed, as
+  abandonment). The road's dangers are the world's own — mobs,
+  weather, terrain, other players (§F13.8) — and this chapter
+  scripts NONE of them: no ambush events, no blessed-weather
+  rolls, no encounters table. Minecraft is already dangerous
+  enough to make 600 blocks mean something.
+- **No clock.** There is no time limit and no pace scoring. A
+  pilgrimage declared in spring and completed in autumn is
+  complete. (One exception, and it is not a pace rule: the
+  cured vampire's confirmation, §F13.7, carries the cure's
+  own deadline — R49 — because what expires there is not the
+  journey but the cure itself.)
+
+### F13.4 Citizen pilgrims — the request, the road, the empty desk
+
+Citizens pilgrimage too, and their road runs on rails this
+stack already laid:
+
+- **Origin: a citizen REQUEST (§24.3).** Artifacts §A5.2 named
+  the family: "citizen requests to visit the relic's temple."
+  A citizen of a faith may request pilgrimage leave — to their
+  faith's founding temple, its cathedral, or a relic's temple —
+  with request pressure rising on faith events: a canonization
+  (Artifacts §A3.2), a relic's arrival at a new home, a holy-day
+  observance (§24.3/§24.4), or the citizen's own cure
+  (§F13.7 — the confirmation request is the highest-priority
+  member of the family). Grant policy is the owner's: players
+  grant/deny in the /npc requests surface; the Director grants
+  under its mandate using the faction's faith posture (a
+  Theocracy grants readily — pilgrims are its state working;
+  a Collective state-atheism settlement denies by default —
+  government flavor through the existing request machinery,
+  no new policy engine).
+- **The road: transit, not teleportation.** A granted citizen
+  pilgrim enters **transit** on the transport network — the
+  same machinery as migration transit (§22) and caravan routing
+  (§24.5/§24.6): duration from route distance and the best
+  available mode (road → highway → rail → ship), tolls and fares
+  paid from the citizen's purse on the normal rails (transfers,
+  never faucets). Where a caravan already runs toward the
+  destination town, the pilgrim travels WITH it (§24.5 — safety
+  in the convoy); where none runs, pilgrims from one faction
+  to one site travel as a **pilgrim party** (the daily cycle
+  batches departures, config party window) — a handful of
+  citizens on the road together, which is also the unit §F13.8
+  protects and §F13.4's war paragraph endangers.
+- **The empty desk is the price.** The pilgrim's post stands
+  vacant for the whole journey (travel + the stay, §F13.5).
+  No substitute spawns, no output continues — the owner feels
+  the absence exactly as they feel a migrant's. This is the
+  cost that keeps citizen pilgrimage honest without a fee:
+  a faction that sends its priest on the road has no priest
+  until she returns.
+- **Caps.** Per-faction citizen pilgrims simultaneously en
+  route are capped (`pilgrimage.citizen-concurrent-cap`,
+  default 3) and completions per faction per period are capped
+  (`pilgrimage.citizen-period-cap`, default 6 per 30 days) —
+  pilgrimage seasons swell after a canonization; they do not
+  empty the town.
+- **Theater (R51, Tyler 2026-11-27).** Pilgrim parties are
+  NEWS: a party's departure and its return are posted to the
+  bridge and entered in the Gazette (the §24.1/§10 theater
+  channels, cited) — who walks, to which site, and who came
+  home. This is an explicit Tyler carve-out: the Gazette's
+  on-demand standing rule and this chapter's original
+  bridges-nothing stance are overridden for pilgrimage, by
+  his ruling, because a road full of the faithful is exactly
+  the kind of thing a living world announces. Completions
+  carry the same theater (§F13.6).
+
+### F13.5 Arrival and the rite — what the destination gains
+
+- **The rite.** On arrival the pilgrim performs the rite at
+  the destination's altar (player: interact/GUI confirm while
+  present in the temple; citizen: automatic after the stay
+  below). The rite validates: same faith as departure,
+  destination still a valid site of that faith (a relic
+  re-validated at its current home, §F13.2), distance rule met.
+  A destination **lost** mid-journey — temple destroyed,
+  rededicated to another faith (§F9 contested temples), relic
+  stolen — fails the rite honestly: the pilgrimage lapses at
+  the door, and the pilgrim may re-declare to another site of
+  their faith with NO cooldown (the road was walked; the
+  failure was the world's, not theirs).
+- **The stay (citizens).** A citizen pilgrim remains at the
+  destination `pilgrimage.stay-days` (default 1 day) — praying,
+  and spending: lodging/food purchases in the destination town
+  through the normal money loop (§16 visitor tag — the same
+  loop cure-seekers already feed, Races SPEC cure: "cure-
+  seekers spend in the town as pilgrims"). Then the return
+  transit (§F13.4 rails, reversed). The completion lands on
+  RETURN (§F13.6) — a pilgrimage is a round trip; the saint
+  is visited, and then you go home and live differently.
+- **Offerings — transfers, always.** At the rite, an offering
+  moves from the pilgrim's purse to the destination temple's
+  faith economy (the temple receives offerings exactly as cure
+  offerings are received, Races SPEC: paid INTO the temple,
+  never burned, never spawned). Citizens offer
+  `pilgrimage.offering-citizen` (default 10) drawn from the
+  purse under the normal spending rules — a citizen too poor
+  offers what they have, down to nothing; the rite is never
+  refused for poverty. Players choose their offering in the
+  rite GUI (default suggestion `pilgrimage.offering-player-
+  default` 25, minimum 0) — for a player the journey is the
+  cost; the offering is devotion, not a fee.
+- **The destination's ledger of gains.** Offerings (above) +
+  visitor spending (§16) + one quiet strategic fact: pilgrim
+  arrivals are recorded per temple (a traffic count in the
+  /faith temple view). A cathedral that draws the faithful is
+  visibly worth its Great Project bill (§30) — and a holy site
+  nobody visits is a fact its faction can read. No other money
+  moves. Pilgrimage prints nothing.
+
+### F13.6 Completion — what the pilgrim brings home
+
+Completion is recorded at RETURN (players: returning to any
+temple of their faith and closing the pilgrimage in the GUI/
+command — or automatically on first entering their home
+faction's land after the rite; citizens: on transit arrival
+home). Effects, all capped, all through cited machinery:
+
+- **The pilgrim record (identity).** Completions, destinations
+  visited, and the road dates enter the pilgrim's record —
+  shown in the /faith panel (players) and the citizen's sheet
+  (citizens). Like heraldry (§28.15 precedent), the record is
+  identity first: it is who this person has shown themselves
+  to be.
+- **Theater (R51, Tyler 2026-11-27).** A completion is
+  ANNOUNCED: a bridge post and a Gazette entry name the
+  pilgrim, the site, and the road (departure and return dates)
+  — for citizen parties, the party as a body (§F13.4). The
+  announcement is the completion's public face; the record
+  above is its private one. (Tyler's carve-out from the
+  on-demand Gazette rule — see §F13.4.)
+- **Certainty (citizens).** A completed pilgrimage deepens the
+  citizen's own faith: their conversion susceptibility
+  (FaithMath composition input, §F8) is multiplied down
+  (`pilgrimage.certainty-susceptibility-mult`, default 0.5)
+  for `pilgrimage.certainty-days` (default 90 days). The
+  pilgrim came back *sure*. This is a drift-resistance fact
+  about one citizen, priced inside FaithMath's existing
+  composition — no new conversion path.
+- **The return — inspiration (drift).** The pilgrim comes home
+  *inspiring*: for `pilgrimage.inspiration-days` (default 14)
+  after return, the pilgrim acts as a household-scale missionary
+  — a **returned-pilgrim term** added to FaithMath's drift
+  composition (§F8: temple + priest + missionary + state
+  pressure × susceptibility — this chapter adds the fifth
+  input; Faith prices it) pushing the pilgrim's household and
+  crew (§F2 household drift) toward the pilgrim's faith. A
+  player pilgrim's household citizens receive the same term —
+  players do not drift (§F6), their households do. Magnitude
+  is Faith's config, sized against the missionary term: a
+  returned pilgrim is a strong local witness, not a second
+  priesthood.
+- **The Crown ledger event (small, capped, ungrindable).**
+  Completions append ONE event class to Crown's legitimacy
+  ledger — PILGRIMAGE_COMPLETION, feeding the **faith-sanction**
+  input (§C4: state faith's approval; Theocracy fusion).
+  Crown's rules govern absolutely: legitimacy is derived and
+  read-only, there is NO API path that adds it outside the
+  event ledger (§C4 tested invariant) — a completion IS a
+  ledger event, appended by the daily cycle from Faith's
+  completion records, never by a player action at the altar.
+  The delta is priced in CROWN's config (cited, not copied
+  here). Anti-grind, mirroring the cure's anti-farm (Races
+  SPEC): a completion counts toward the ledger **once per
+  unique person per `pilgrimage.ledger-window-days`** (default
+  90) and counted completions per faction are capped per
+  period (`pilgrimage.ledger-faction-cap`, default 10 per 30
+  days). Repeat roads inside the window are devotion, not
+  statecraft — the record grows (§F13.6 identity), the ledger
+  does not.
+- **Cooldown.** After completion, the pilgrim may not declare
+  again for `pilgrimage.cooldown-days` (default **30** — the
+  §F9 switching cooldown's scale: the system's other "major
+  religious act" interval). The confirmation pilgrimage
+  (§F13.7) is exempt from the cooldown as a FIRST pilgrimage,
+  and itself starts the cooldown when completed.
+
+### F13.7 The confirmation pilgrimage — the cured walk back (the cure interlock)
+
+Pilgrimage and the cure share the road by design (Races SPEC:
+"the pilgrimage survives only as flavor — the journey to a
+willing church is the ordeal"). This section makes the cured
+vampire's first pilgrimage a designed beat of the cure itself:
+
+- **The state.** A vampire cured at a temple (Races SPEC cure —
+  shrine/temple/cathedral by the vampirism's age, officiated by
+  a priest, offerings into the temple) leaves with the state
+  **CURED-UNCONFIRMED** on their record (player record /
+  citizen sheet; the sire line keeps it, as it keeps the cure
+  itself — cured is a status in the lineage, not an erasure).
+- **The split step.** The cure's conversion drift (Races SPEC:
+  "the cured leaves with a real drift step toward the CURING
+  faith") is delivered in two halves: **half at the rite**,
+  and **the remainder on confirmation**. The TOTAL equals the
+  Races cure step — this chapter changes the delivery, never
+  the amount.
+- **The confirmation.** The cured completes a pilgrimage
+  (§F13.3–§F13.6, all rules) to a **holy site of the CURING
+  faith** — its founding temple, a cathedral, or a temple
+  where that faith's relic rests. On completion: the remaining
+  drift lands in full, the state clears to CURED-CONFIRMED,
+  and the Annals/sire-line record closes the arc in one line —
+  *cured at <temple>, confirmed at <site>*. For a citizen, the
+  confirmation is requested automatically (§F13.4's request
+  family, highest priority; the citizen's disposition decides
+  willingness, per the Races cure rule for citizens). For a
+  player, it waits in their /faith panel as an open road —
+  highlighted, un-nagged, exactly the settlement-pending
+  pattern (§F12).
+- **The deadline — the cure is PROVISIONAL (R49, Tyler
+  2026-11-27, as amended 21:12).** The cured-unconfirmed have
+  `pilgrimage.confirmation-deadline-days` (DESIGN DEFAULT
+  **30** — a tunable default, NOT Tyler-locked) from the cure
+  rite to complete the confirmation pilgrimage. What the
+  deadline governs is not paperwork: **an unconfirmed cure
+  does not hold.** (History, one line: until Tyler's 21:12
+  amendment this chapter stated the opposite invariant — the
+  subrace gone entirely and forever, confirmed or not. That
+  invariant is dead; his words killed it: "if the pilgrmage
+  doesnt happen the vampirism does come back — but in
+  stages — slowly.")
+- **The staged relapse.** A cured-unconfirmed person who
+  passes the deadline enters RELAPSE: the vampirism returns
+  **in stages, slowly**, one stage per
+  `pilgrimage.relapse-stage-days` (DESIGN DEFAULT 7) on the
+  daily cycle, up the ladder the vampire overlay's own trait
+  structure (§Races subrace package, cited) supplies —
+  `pilgrimage.relapse-stages` (DESIGN DEFAULT 4):
+  1. **THE STIRRING** — the night senses creep back: night
+     vision on the night package returns; the old hunger is
+     felt again as appetite. Partial, deniable, unmistakable
+     to the one it is happening to.
+  2. **THE THIRST** — feeding returns: blood feeds again (the
+     bite, the sustenance), and ordinary food fades toward
+     the vampire rule. The body is voting.
+  3. **THE SHADOW** — the sun axis returns: sunlight harms,
+     shade shelters; sleep and phantom rules re-attach. The
+     relapse is now visible to anyone who knows the signs.
+  4. **FULL RELAPSE** — the VAMPIRE subrace is restored in
+     full (Summon Thrall returns to the signature slot; the
+     bespoke variant rules — Cursed Treant, Blood Demon —
+     re-apply to their base races exactly as the overlay
+     defines them). The state clears to plain VAMPIRE; there
+     is no longer anything to confirm.
+  Each stage is recorded on the person's record/sheet as it
+  lands (the sire line keeps it, as it keeps everything), and
+  the pilgrim is TOLD at each stage (GUI/record — this is a
+  warning system, not an ambush: the road is still there to be
+  walked at every stage but the last).
+- **Confirmation halts the relapse (Gord's design read, not
+  Tyler's words — flagged for his correction).** Completing
+  the confirming pilgrimage at ANY point before the final
+  stage lands HALTS the relapse where it stands and confirms
+  the cure: the state clears to CURED-CONFIRMED and the
+  landed stages are shed (the cure re-seals; the drift
+  remainder lands as §F13.7's split step provides). Once the
+  FINAL stage has landed there is nothing left to confirm —
+  the person is a vampire again, and only a fresh Faith cure
+  (Races SPEC, its own anti-farm window read from the new
+  cure) starts the cycle over.
+- **The drift remainder, reconciled.** The split step's
+  second half is NOT delivered to a person in relapse — the
+  deadline-miss does not stack two punishments: the relapse
+  IS the consequence, and the undelivered remainder simply
+  dies with the deadline (the half delivered at the rite is
+  history and is never clawed back). If confirmation halts a
+  relapse in progress, the remainder lands then, in full —
+  the gift was waiting on the road, not on the calendar.
+- **Lapse.** If the cured declares a DIFFERENT faith before
+  confirming, the pending confirmation lapses (the remainder
+  was the curing faith's to give). Re-declaring the curing
+  faith later does not revive it — the road was offered once;
+  ordinary pilgrimages remain.
+- **Anti-farm alignment.** The confirmation counts as the
+  person's counted completion for the Crown ledger cap
+  (§F13.6), and the whole turn → cure → confirm cycle yields
+  its ledger/drift value **once per unique person per the
+  cure's own anti-farm window** (Races SPEC: prestige counts
+  once per unique person per long config window; cycles are
+  visible in the sire line). Theocracies' cure prestige (Races
+  SPEC, Theocracy-only Crown input) is untouched by this
+  section — it prices the cure, not the road home.
+
+### F13.8 Pilgrim protection — law, not armor
+
+The road crosses other people's land, and in wartime other
+people's wars. Pilgrims therefore carry a **protected
+non-combatant status**, modeled on — and deliberately weaker
+than — ambassador immunity (§28.12):
+
+- **The status.** A declared pilgrim (player or citizen) on an
+  ACTIVE pilgrimage, traveling between their home temple and
+  their destination (either leg, including the citizen's stay),
+  is a non-combatant under the stack's law. Protection is a
+  **ledger fact, not a forcefield**: nothing prevents the
+  blow; everything prices it. (Player pilgrims can be attacked
+  like any player in the world — what the status changes is
+  what the attack COSTS the attacker, below. Citizen pilgrims
+  are citizens, and §13.1 already prices killing them; this
+  section raises the price and names the class.)
+- **Killing a pilgrim** is ledgered on the atrocity ledger
+  (§13.1) in its own class — PILGRIM KILL: reparation and
+  infamy at `pilgrimage.kill-atrocity-mult` (default **2×**)
+  the §13.1 civilian-kill values, the grievance recorded
+  against the killer's faction by the pilgrim's faction — AND,
+  because the victim died on their faith's road, the kill is
+  fed to Faith's own faith-atrocity ledger as **persecution
+  evidence** (`recordPersecution(religionId, byFaction,
+  points)`, §F12) against the victim's faith: a pattern of
+  pilgrim-killing builds a §F11.1 persecution casus belli for
+  every faction of that faith. Killing pilgrims is how a
+  faction talks a crusade into existence.
+- **At war.** §13.1's rule stands (war softens nothing by
+  default; `atrocity.war-exemption: false`). A belligerent
+  that wants pilgrims of the enemy faith off its roads has
+  lawful instruments: close the bridge (the §24.6 gatehouse is
+  "the legal way to seal a border"), expel at the border,
+  turn the party back. The sword is the expensive one.
+- **Capture.** A pilgrim taken as a POW (v1.1 prisoner system)
+  is held as a non-combatant: they join the **first-release**
+  class at any peace (the §F11.4 co-religionist-first rule,
+  extended by one named class) and may be ransomed at the base
+  civilian rate at any time — holding a pilgrim past
+  `pilgrimage.capture-grace-days` (default 3) accrues a daily
+  grievance tick against the holder. Pilgrims are never
+  valid forced-labor or forced-cure subjects; forcing either
+  is ledgered under the existing classes (and systematic
+  forced curing is already §F11 persecution evidence).
+- **Voiding.** Protection is void for a pilgrim who: attacks
+  anyone (self-defense below excepted), performs espionage,
+  carries war cargo or a mercenary contract (§29 — a pilgrim
+  under arms for pay is a soldier with a story), or enters a
+  claim under active siege. A voided pilgrim is an ordinary
+  traveler from that act onward (§13.1 ordinary classes).
+- **Armed pilgrims — faiths differ.** Tenet posture, read from
+  the pilgrim's faith (§F1 tenets): **War-tenet faiths** send
+  ARMED pilgrims — they may carry arms openly and **defend
+  themselves and their party without voiding protection**
+  (defense is not the "attacks anyone" act above; the ledger
+  reads who struck first, as it does everywhere in §13).
+  An armed party's hired or assigned **escorts are combatants**
+  (guards — killing them is legitimate under §13.1's guard
+  rule, exactly as caravan escorts are, §24.5); the pilgrims
+  among them remain protected at the full class. All other
+  faiths' pilgrims travel STANDARD (unarmed by custom; a
+  standard pilgrim who arms and fights is judged by the
+  voiding rules on their acts, not their equipment). Escort
+  contracts for pilgrim parties are ordinary §29 caravan-escort
+  contracts — the protection upgrade a rich faith buys its
+  faithful, priced by MercenaryMath like any escort.
+
+### F13.9 Interfaith reality — tourism is not pilgrimage
+
+Stated plainly, because the GUI will be asked: **you pilgrimage
+to YOUR faith's sites.** A believer of another faith standing
+in a cathedral is a **tourist** (their purse feeds the §16
+visitor loop; the temple is glad of them; no rite is offered
+and none is faked) or a **diplomat** (an accredited ambassador
+on the §28.12 channel — a political act wearing travel
+clothes). Neither completes a pilgrimage, earns the record, or
+touches the ledger. Consequences that follow honestly:
+
+- A faith's holy site held by a hostile faction is still its
+  holy site — pilgrims of that faith may have to cross a war
+  to reach it (§F13.8 prices their protection; §F11.4's
+  custodianship terms exist because sites change hands).
+- **Rededication and similarity (R53, Tyler 2026-11-27).**
+  When a temple that WAS a holy site is rededicated (§F9
+  contested temples / §F4 Warband trophy practice), the site
+  normally leaves the conquered faith's registry and joins
+  the CONQUEROR's — the road now leads to the new god's house.
+  **Exception — kindred faiths:** if the conqueror's faith is
+  SIMILAR to the conquered faith under the similarity test
+  below, the site REMAINS a holy site of the ORIGINAL faith —
+  an occupied site in the loser's registry — and the original
+  faith's pilgrims may still complete there (the rite is
+  theirs; the roof is the conqueror's; §F11.4 custodianship
+  governs the terms). The similarity test reads Faith's
+  existing doctrine structures, nothing new: two faiths are
+  SIMILAR iff (a) one is a §F4 SCHISM BRANCH of the other or
+  they share a schism parent (the heresy relation — a branch
+  is its parent with an epithet, and its founders knelt at
+  the same altars), or (b) their TENET sets overlap at or
+  above `pilgrimage.similarity-tenet-overlap` (DESIGN DEFAULT
+  0.75 of the smaller set — the doctrines are the faith's
+  substance; near-identical tenets are near-identical faiths).
+  A site held under the exception is marked OCCUPIED in the
+  original registry; if the faiths later DIVERGE below the
+  test (a further schism, a tenet reform), the exception
+  lapses at the next daily cycle and the site transfers
+  normally — similarity is a fact re-read, not a deed granted
+  once.
+- A **heresy branch** (§F4 schism) is its own religion record:
+  its founding temple and cathedrals are ITS holy sites. A
+  heretic at the parent faith's cathedral is an interfaith
+  visitor, however it feels from inside.
+- A **convert** pilgrimages to their new faith's sites from
+  the declaration onward; a pilgrimage declared under the old
+  faith and unfinished at conversion lapses (the road belonged
+  to the old road's faith — re-declare under the new).
+- The faithless at a cathedral are tourists with good taste.
+
+### F13.10 NPC factions and Directors
+
+NPC factions' citizens pilgrimage under §F13.4 unchanged —
+the faith map's texture includes roads full of other people's
+faithful, and a canonization in an NPC Theocracy draws its
+citizens exactly as it draws a player's. The **Director**
+administers citizen pilgrimage requests under its mandate
+(grant/deny per §F13.4's posture rule); pilgrimage administration
+is internal housekeeping, NOT a NEVER-list act — but two
+Director limits are stated: a Director may never declare a
+pilgrimage for a PLAYER (the road is the player's own act or
+nobody's), and a player-faction leader may set their faction's
+citizen-pilgrimage policy (open / leader-approved / closed) in
+the /faith panel — the Director works inside the policy, as
+with every other standing order. Pilgrim parties of an NPC
+faction are soft targets under the same §F13.8 law; the Phase 9
+handicaps are untouched (pilgrimage grants an NPC faction
+nothing the caps in §F13.4 don't already bound).
+
+### F13.11 Surfaces (INTERFACE LAW — full parity, no exceptions)
+
+- **/faith hub gains a Pilgrimage page:** your pilgrim record
+  (completions, sites visited, certainty/confirmation states),
+  your faith's destinations (holy sites + relic temples, with
+  distances from your position and eligibility read live —
+  the informed-confirm surface), declare/abandon/close flows
+  with confirms, the confirmation-pilgrimage entry when
+  CURED-UNCONFIRMED (§F13.7, highlighted, un-nagged), your
+  faction's citizen-pilgrimage policy (leaders), and per-temple
+  pilgrim traffic in the temple view.
+- **Text parity:** `/faith pilgrimage` hub subcommands —
+  `destinations`, `declare <site>`, `abandon`, `close`,
+  `record [player]`, `offer` is part of the rite flow in both
+  surfaces (GUI prompt / command argument at the altar) — each
+  with tab completion (site names complete from the caller's
+  faith registry) and help output. Citizen pilgrimage requests
+  ride the EXISTING /npc requests surface and commands (§24.3
+  parity already shipped) — no second queue.
+- **Admin/RCON:** console status (active pilgrimages, counted
+  completions this period) and an override to lapse a stuck
+  pilgrimage, in the house admin pattern — in addition, never
+  instead.
+- Controller parity rides the GUI side, per the standing law.
+
+### F13.12 Config (ALL values DESIGN DEFAULTS — none Tyler-locked; awaiting Tyler / the balance audit)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `pilgrimage.min-distance` | 600 | minimum straight-line blocks, home temple → destination |
+| `pilgrimage.teleport-jump-blocks` | 100 | single-tick displacement that voids the journey (no transport cause) |
+| `pilgrimage.cooldown-days` | 30 | per-person post-completion cooldown |
+| `pilgrimage.offering-citizen` | 10 | citizen rite offering (purse rules; never refused for poverty) |
+| `pilgrimage.offering-player-default` | 25 | player rite offering suggestion (minimum 0) |
+| `pilgrimage.stay-days` | 1 | citizen stay at the destination before return transit |
+| `pilgrimage.citizen-concurrent-cap` | 3 | citizen pilgrims en route per faction |
+| `pilgrimage.citizen-period-cap` | 6 / 30d | citizen completions per faction per period |
+| `pilgrimage.certainty-susceptibility-mult` | 0.5 | pilgrim's conversion susceptibility multiplier after completion |
+| `pilgrimage.certainty-days` | 90 | certainty duration |
+| `pilgrimage.inspiration-days` | 14 | returned-pilgrim drift-term window (household/crew) |
+| `pilgrimage.ledger-window-days` | 90 | once-per-person window for a ledger-counted completion |
+| `pilgrimage.ledger-faction-cap` | 10 / 30d | counted completions per faction per period |
+| `pilgrimage.kill-atrocity-mult` | 2.0 | pilgrim-kill reparation/infamy multiplier on §13.1 values |
+| `pilgrimage.capture-grace-days` | 3 | POW holding grace before daily grievance ticks |
+| `pilgrimage.similarity-tenet-overlap` | 0.75 | R53 kindred-faith test: tenet overlap (of the smaller set) at/above which a rededicated site stays in the original faith's registry |
+| `pilgrimage.circuit-certainty-mult` | 0.35 | grand circuit (§F13.14) certainty susceptibility multiplier |
+| `pilgrimage.circuit-certainty-days` | 150 | grand circuit certainty duration |
+| `pilgrimage.circuit-inspiration-mult` | 1.5 | grand circuit returned-pilgrim drift-term magnitude multiplier |
+| `pilgrimage.circuit-ledger-weight` | 2 | grand circuit Crown ledger-event weight (inside §F13.6's caps) |
+| `pilgrimage.confirmation-deadline-days` | 30 | R49: days from the cure rite to complete the confirmation pilgrimage before relapse begins (DESIGN DEFAULT — tunable, NOT Tyler-locked) |
+| `pilgrimage.relapse-stages` | 4 | R49 (as amended): staged-relapse ladder length (§F13.7) |
+| `pilgrimage.relapse-stage-days` | 7 | R49 (as amended): days per relapse stage on the daily cycle |
+
+(Crown's PILGRIMAGE_COMPLETION delta lives in CROWN's config;
+the returned-pilgrim drift magnitude lives in FAITH's FaithMath
+config — cited here, copied nowhere.)
+
+### F13.13 Tests (build-time candidates, both variants)
+
+Pure-logic, named now in the §F11.8 pattern: destination
+eligibility (holy-site registry + relic-temple fact + tier
+floor + the shrine-relic exception), distance gate at declare
+and at rite, displacement-void classification (transport cause
+vs unexplained jump), cooldown and one-active invariants,
+ledger counting caps (per-person window, per-faction period —
+a third road inside the window records but does not count),
+confirmation state machine (CURED-UNCONFIRMED → CONFIRMED on
+the right faith's site only; lapse on faith change; the R49
+deadline clock and the staged relapse — stage cadence on the
+daily cycle, confirmation halting relapse before the final
+stage, full relapse restoring the VAMPIRE subrace and
+clearing the cured states), drift-term composition
+(the returned-pilgrim term enters FaithMath's composition and
+no other), protection classification (active pilgrim / voided
+by act / escort-combatant split / War-tenet self-defense),
+and the rite-failure-at-a-lost-site rule (lapse with no
+cooldown).
+
+### F13.14 The grand circuit — two relics, one road (R52, Tyler 2026-11-27)
+
+The epic form of the act, added by Tyler's ruling: a pilgrim
+declares ONE journey that visits **two relic temples of their
+own faith** in sequence — rite at the first, the road again,
+rite at the second — and completes only on RETURN, as every
+pilgrimage completes (§F13.6).
+
+- **Declaration.** At the home temple the pilgrim names TWO
+  destinations, both valid relic temples of their faith at
+  declaration (§F13.2 — the relic is the draw; a circuit is a
+  road between saints, so both stops must house relics —
+  holy sites without relics do not chain). Each leg must meet
+  the distance rule independently: home → first site and
+  first site → second site each at least
+  `pilgrimage.min-distance` (§F13.3's rule, applied per leg) —
+  a circuit is two roads, not one road with a stop.
+- **The road's law is unchanged.** Honest travel (§F13.3,
+  R50's strict reading — fast travel voids the CIRCUIT, both
+  legs, from the moment of the jump), death lapses it,
+  abandonment is free, no clock. A destination lost mid-road
+  (relic stolen, temple rededicated out of the faith) fails
+  that leg honestly under §F13.5's rule: the pilgrim may
+  re-declare the remaining leg as a single pilgrimage with no
+  cooldown, or walk home uncompleted.
+- **The greater completion.** A completed circuit is a
+  GREATER completion tier, recorded distinctly in the pilgrim
+  record (§F13.6 identity — the record names both sites):
+  certainty susceptibility multiplier and duration scale up
+  (`pilgrimage.circuit-certainty-mult` DESIGN DEFAULT 0.35,
+  `pilgrimage.circuit-certainty-days` DESIGN DEFAULT 150 —
+  against the single road's 0.5 / 90), the returned-pilgrim
+  drift term runs at `pilgrimage.circuit-inspiration-mult`
+  (DESIGN DEFAULT 1.5× the single-road magnitude, same 14-day
+  window), and the Crown PILGRIMAGE_COMPLETION ledger event
+  counts at `pilgrimage.circuit-ledger-weight` (DESIGN
+  DEFAULT 2 counted completions' weight) — still inside
+  §F13.6's anti-grind caps (the per-person window and the
+  per-faction period cap count a circuit against the SAME
+  caps; the greater tier is depth, not a second faucet).
+  Offerings are made at BOTH rites, on §F13.5's rails.
+- **Citizens** may be granted a circuit under §F13.4's request
+  machinery (a circuit request is the family's grandest
+  member); the empty desk lasts the whole circuit, and the
+  §F13.4 caps count a circuit pilgrim once against the
+  concurrent cap and its completion once against the period
+  cap. The confirmation pilgrimage (§F13.7) is never a
+  circuit — the cured walk ONE road back; grandeur is for the
+  already-confirmed.
+- **Theater** (§F13.4/§F13.6, R51) names both sites: a circuit
+  completion is the Gazette's headline form of the act.
+
+## Open questions — §F13 (for Tyler) — RULING PASS 2 (Tyler, 2026-11-27)
+
+1. **Player close-out.** §F13.6 lets a player close a completed
+   pilgrimage automatically on entering home-faction land after
+   the rite, OR by an explicit close act at a home temple.
+   Which reads better in play — the road ending itself, or the
+   pilgrim kneeling at home to finish it? (Spec currently
+   allows both; pick one as canonical.)
+   **RESOLVED (R48, Tyler 2026-11-27): BOTH are law.** The
+   road ending itself and the kneel at home are equally
+   canonical close-outs; the pilgrim chooses by walking.
+   No design change.
+2. **The confirmation window.** §F13.7 sets NO deadline on the
+   cured vampire's confirmation pilgrimage, by the
+   no-maintenance law. If you want the curing faith's gift to
+   feel time-pressured (a season, a year), name the window —
+   the drift remainder waits forever until you say otherwise.
+   **RESOLVED (R49, Tyler 2026-11-27, as amended 21:12): the
+   deadline EXISTS, and the cure is PROVISIONAL.** The
+   cured-unconfirmed have
+   `pilgrimage.confirmation-deadline-days` (DESIGN DEFAULT 30,
+   a tunable default, not Tyler-locked) to complete the
+   confirming pilgrimage. Missing it does not merely forfeit
+   the held-back drift half — **the vampirism RETURNS, in
+   stages, slowly** (Tyler's amendment, verbatim: "if the
+   pilgrmage doesnt happen the vampirism does come back —
+   but in stages — slowly"): the staged relapse ladder of
+   §F13.7 (DESIGN DEFAULT 4 stages, one per 7 days), the
+   relapse itself being the whole consequence (the undelivered
+   drift half dies with the deadline, unstacked). The draft's
+   "vampirism never returns" invariant is dead — §F13.7
+   records its one-line history. One piece is Gord's design
+   read, flagged in §F13.7 for Tyler's correction: completing
+   the pilgrimage at any point before the final relapse stage
+   halts the relapse and confirms the cure; after the final
+   stage, only a fresh cure starts over.
+3. **Displacement enforcement.** The teleport-void rule
+   (§F13.3) is stated strict (lapse) with a config relaxation
+   to warning-only. On a friends-and-family server, is strict
+   the right default — or should a mod-teleport (the hybrid's
+   waystones/waypoints, if used) count as a transport cause?
+   **RESOLVED (R50, Tyler 2026-11-27): strict, and stricter
+   than drafted.** "Fast travel voids it, not spiritual at
+   all." Waystones and mod travel are NOT transport causes;
+   §F13.3's honest-travel rule now says so in terms.
+4. **Pilgrim parties and the bridge.** Citizen pilgrim parties
+   (§F13.4) departing/returning are natural Gazette/bridge
+   theater (§24.1/§10), but the Gazette is on-demand only by
+   Tyler's standing rule. Named here so the silence is a
+   decision, not an omission: this chapter bridges NOTHING.
+   **RESOLVED (R51, Tyler 2026-11-27): the theater is ADDED.**
+   Departures, returns and completions are bridged and
+   Gazette-entered (§F13.4, §F13.6) — Tyler's explicit
+   carve-out from the on-demand rule, for pilgrimage only.
+5. **Multiple relics, one road.** If two of a faith's relics
+   rest in two temples, a pilgrimage targets one destination.
+   Should visiting BOTH on one declared road (a grand circuit)
+   exist? It complicates the distance/cooldown math; deferred
+   unless you want the epic version.
+   **RESOLVED (R52, Tyler 2026-11-27): it exists.** The grand
+   circuit is designed at §F13.14 — two relic temples, per-leg
+   distance rules, a greater completion tier inside the same
+   anti-grind caps.
+6. **Warband trophy faiths (§F4)** rededicate conquered
+   temples — a rededicated temple that WAS a holy site: does
+   the conquered faith's registry keep it as a (occupied) holy
+   site for pilgrimage purposes? §F13.9 assumes yes (sites
+   change hands; the road remains). Confirm or correct.
+   **RESOLVED (R53, Tyler 2026-11-27): yes — with the
+   similarity condition.** A rededicated site joins the
+   conqueror's registry UNLESS the two faiths are kindred
+   under §F13.9's similarity test (schism kinship, or tenet
+   overlap ≥ `pilgrimage.similarity-tenet-overlap`), in which
+   case it REMAINS an occupied holy site of the original
+   faith. (The draft's flat yes is superseded by the
+   conditional rule; the history is kept here deliberately.)

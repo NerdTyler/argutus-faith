@@ -4,6 +4,7 @@ import com.argutus.faith.command.FaithCommand;
 import com.argutus.faith.gui.FaithHub;
 import com.argutus.faith.hook.FactionsHook;
 import com.argutus.faith.hook.NpcsHook;
+import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -11,7 +12,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * ArgutusFaith 1.0.0 — a FOURTH stack addon (FAITH-SPEC.md): religion
+ * ArgutusFaith 1.2.0 — a FOURTH stack addon (FAITH-SPEC.md): religion
  * for the Argutus world. Separate jar, softdepends on ArgutusFactions /
  * ArgutusNpcs / ArgutusCompanies / Vault and degrades gracefully:
  * no Factions -> faction systems off; no NPCs -> factions-only mode
@@ -23,7 +24,15 @@ import java.util.UUID;
  * religiousCBs, persecutionPoints, recordPersecution,
  * applyReligiousSettlement, pendingPrisonerReleases, faithOfNpc,
  * censurePressure, compositionBand, synergyFlags, pendingRemnants,
- * recentEvents, switchShockUntil.
+ * recentEvents, switchShockUntil, pendingCurePrestige,
+ * consumeCurePrestige (1.1.0 cure rite — for the future Crown plugin).
+ *
+ * 1.2.0 additions (§F13 pilgrimage + the blessing): isBlessed,
+ * blessingExpiryMillis (THE Races anti-transmission seam — exact
+ * signatures, Races 1.4.0 FaithHook contract), citizenBlessed,
+ * cureStateOf, isActivePilgrim, protectionOf, recordPilgrimKill,
+ * pendingTheater / consumeTheater (R51 bridge + Gazette),
+ * pendingPilgrimageLedger / consumePilgrimageLedger (Crown seam).
  */
 public final class ArgutusFaith extends JavaPlugin {
     private FaithManager manager;
@@ -34,19 +43,26 @@ public final class ArgutusFaith extends JavaPlugin {
         FactionsHook factions = new FactionsHook(getLogger());
         NpcsHook npcs = new NpcsHook(getLogger());
         VaultHook vault = new VaultHook(getLogger());
+        RacesHook races = new RacesHook(getLogger());
         boolean fOk = factions.available();
         boolean nOk = npcs.available();
-        manager = new FaithManager(this, factions, npcs, vault);
+        // The Races hook resolves LAZILY on first cure use: ArgutusRaces may
+        // still be enabling when Faith enables (its manager is built in its
+        // own onEnable), so no availability verdict is taken here.
+        String rOk = "lazy";
+        manager = new FaithManager(this, factions, npcs, vault, races);
         manager.enable();
         manager.startScheduler();
         FaithHub hub = new FaithHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
+        getServer().getPluginManager().registerEvents(
+                new com.argutus.faith.gui.PilgrimageEvents(manager), this);
         FaithCommand cmd = new FaithCommand(hub, manager);
         if (getCommand("faith") != null) {
             getCommand("faith").setExecutor(cmd);
             getCommand("faith").setTabCompleter(cmd);
         }
-        getLogger().info("ArgutusFaith enabled - factionsHook=" + fOk + ", npcsHook=" + nOk
+        getLogger().info("ArgutusFaith enabled - factionsHook=" + fOk + ", npcsHook=" + nOk + ", racesHook=" + rOk
                 + ", religions=" + manager.religions().size()
                 + (nOk ? "" : " (factions-only mode: citizen effects no-op)"));
         if (!fOk) getLogger().warning("ArgutusFaith running WITHOUT ArgutusFactions: settlement/temple/war systems disabled.");
@@ -80,4 +96,48 @@ public final class ArgutusFaith extends JavaPlugin {
     public List<String> recentEvents() { return manager.recentEvents(); }
     public long switchShockUntil(UUID factionId) { return manager.switchShockUntil(factionId); }
     public boolean priestsAppointedByState(UUID factionId) { return manager.priestsAppointedByState(factionId); }
+    /** Cure rite (1.1.0): Theocracy prestige earned by cures, awaiting the Crown plugin. */
+    public double pendingCurePrestige(UUID factionId) { return manager.pendingCurePrestige(factionId); }
+    public void consumeCurePrestige(UUID factionId) { manager.consumeCurePrestige(factionId); }
+
+    // ---------------------------------------------------------- 1.2.0: blessing + pilgrimage seams
+
+    /**
+     * THE Races anti-transmission seam (Races SPEC Door 3; Races 1.4.0
+     * FaithHook contract — exact signature): true while the player's
+     * blessing is live. The blessing state is Faith-owned: it lives in
+     * Faith's store (faith.yml, the person's PilgrimState record:
+     * blessingFaith + blessingUntil epoch millis), set ONLY by the
+     * blessing rite at a temple. While true, accidental vampirism
+     * cannot take root; the feeding itself still harms.
+     */
+    public boolean isBlessed(UUID playerId) { return manager.blessingActive(playerId); }
+
+    /** Blessing expiry (epoch millis) for display; 0 when no blessing is recorded. */
+    public long blessingExpiryMillis(UUID playerId) { return manager.blessingUntil(playerId); }
+
+    /** Citizen variant of the transmission check (citizens are blessed at temples too). */
+    public boolean citizenBlessed(UUID citizenId) { return manager.citizenBlessingActive(citizenId); }
+
+    /** §F13.7 cure state for a player: NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN. */
+    public String cureStateOf(UUID playerId) { return manager.cureStateOf(playerId); }
+
+    /** §F13.8: true while the player walks an ACTIVE pilgrimage (protected non-combatant, unless voided). */
+    public boolean isActivePilgrim(UUID playerId) { return manager.isActivePilgrim(playerId); }
+
+    /** §F13.8 protection class: PROTECTED / COMBATANT / ORDINARY. */
+    public String protectionOf(UUID playerId, boolean escort) { return manager.protectionOf(playerId, escort); }
+
+    /** §F13.8 PILGRIM KILL: atrocity at 2× + persecution feed. Returns the atrocity value applied (0 = not a protected pilgrim). */
+    public double recordPilgrimKill(UUID victimPlayerId, UUID killerFactionId, double civilianKillValue) {
+        return manager.recordPilgrimKill(victimPlayerId, killerFactionId, civilianKillValue);
+    }
+
+    /** R51 theater: pending bridge/Gazette posts for pilgrimage (Tyler's carve-out). Non-destructive read. */
+    public List<String> pendingTheater() { return manager.pendingTheater(); }
+    public void consumeTheater() { manager.consumeTheater(); }
+
+    /** §F13.6 Crown seam: pending PILGRIMAGE_COMPLETION ledger events "factionUuid|personKey|weight|epochMillis". */
+    public List<String> pendingPilgrimageLedger() { return manager.pendingPilgrimageLedger(); }
+    public void consumePilgrimageLedger() { manager.consumePilgrimageLedger(); }
 }

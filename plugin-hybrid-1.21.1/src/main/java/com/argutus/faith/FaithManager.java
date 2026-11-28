@@ -1,19 +1,26 @@
 package com.argutus.faith;
 
+import com.argutus.faith.hook.ArtifactsHook;
 import com.argutus.faith.hook.FactionsHook;
 import com.argutus.faith.hook.NpcsHook;
+import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
+import com.argutus.faith.logic.CureMath;
 import com.argutus.faith.logic.FaithCoreMath;
 import com.argutus.faith.logic.MigrationLogic;
+import com.argutus.faith.logic.PilgrimageMath;
 import com.argutus.faith.logic.SettlementLogic;
 import com.argutus.faith.logic.SwitchGate;
 import com.argutus.faith.logic.Tenets;
 import com.argutus.faith.model.FactionSettlement;
+import com.argutus.faith.model.PilgrimState;
 import com.argutus.faith.model.Religion;
 import com.argutus.faith.model.Temple;
 import com.argutus.faith.store.FaithData;
 import com.argutus.faith.store.FaithStore;
+import org.bukkit.Location;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
@@ -42,6 +49,8 @@ public final class FaithManager {
     private final FactionsHook factions;
     private final NpcsHook npcs;
     private final VaultHook vault;
+    private final RacesHook races;
+    private final ArtifactsHook artifacts;
     private final FaithStore store;
     private FaithData data;
     private final Random random = new Random();
@@ -50,7 +59,13 @@ public final class FaithManager {
             "of the True Tithe", "of the Unveiled", "of the Ashen Path", "of the Listening");
 
     public FaithManager(JavaPlugin plugin, FactionsHook factions, NpcsHook npcs, VaultHook vault) {
+        this(plugin, factions, npcs, vault, null);
+    }
+
+    public FaithManager(JavaPlugin plugin, FactionsHook factions, NpcsHook npcs, VaultHook vault, RacesHook races) {
         this.plugin = plugin; this.factions = factions; this.npcs = npcs; this.vault = vault;
+        this.races = races != null ? races : new RacesHook(plugin.getLogger());
+        this.artifacts = new ArtifactsHook(plugin.getLogger());
         this.store = new FaithStore(plugin.getDataFolder());
     }
 
@@ -74,6 +89,8 @@ public final class FaithManager {
     public FactionsHook factions() { return factions; }
     public NpcsHook npcs() { return npcs; }
     public VaultHook vault() { return vault; }
+    public RacesHook races() { return races; }
+    public ArtifactsHook artifacts() { return artifacts; }
     private FileConfiguration cfg() { return plugin.getConfig(); }
 
     // ------------------------------------------------------------ seeds + migration
@@ -318,11 +335,19 @@ public final class FaithManager {
 
         // Rededication: pay per registered temple or it stays with the old faith as CONTESTED.
         double perTemple = cfg().getDouble("switching.rededication-cost-per-temple", 100);
-        int rededicated = 0, contested = 0;
+        int rededicated = 0, contested = 0, occupiedKept = 0;
         for (Temple t : data.templesOfFaction(factionId)) {
             if (t.religionId().equals(target)) { t.setContested(false); continue; }
+            // R53 (§F13.9): a HOLY SITE rededicated to a KINDRED faith stays in the
+            // ORIGINAL faith's registry as an OCCUPIED site — the road still leads there.
+            if (t.holySite() && !target.isEmpty() && similarFaiths(t.religionId(), target)) {
+                t.setOccupied(true); t.setContested(false); occupiedKept++;
+                data.addEvent(now + "|HOLY_SITE_OCCUPIED " + t.tier() + " of " + t.religionId()
+                        + " kept (kindred faith " + target + " holds the roof, §F13.9 R53)");
+                continue;
+            }
             if (!target.isEmpty() && factions.available() && factions.treasuryWithdraw(factionId, perTemple)) {
-                t.setReligionId(target); t.setContested(false); rededicated++;
+                t.setReligionId(target); t.setContested(false); t.setOccupied(false); rededicated++;
             } else if (!t.religionId().isEmpty()) { t.setContested(true); contested++; }
         }
 
@@ -345,6 +370,7 @@ public final class FaithManager {
         save();
         return "OK: state faith now " + (target.isEmpty() ? "<none>" : religionName(target))
                 + "; rededicated=" + rededicated + ", contested=" + contested
+                + (occupiedKept > 0 ? ", " + occupiedKept + " holy site(s) kept OCCUPIED for the original faith (R53)" : "")
                 + (remnant ? ", LOYALIST_REMNANT formed" : "");
     }
 
@@ -453,6 +479,1025 @@ public final class FaithManager {
         };
     }
 
+    // ------------------------------------------------------------ cure rite (1.1.0)
+
+    /** A curable vampire near a viewer: an online player or an NPC citizen. */
+    public record CureCandidate(String displayName, String kind, UUID playerId, UUID citizenId, String race) {}
+
+    private static String fmt(double v) {
+        return v == Math.rint(v) ? String.valueOf((long) v) : String.format("%.2f", v);
+    }
+
+    /** Nearest registered temple to a location within radius blocks (same world), or null. */
+    private Temple nearestTemple(Location loc, double radius) {
+        if (loc == null || loc.getWorld() == null) return null;
+        Temple best = null;
+        double bestD = Double.MAX_VALUE;
+        for (Temple t : data.temples.values()) {
+            Location tl = NpcsHook.parseLocRef(t.locRef());
+            if (tl == null || tl.getWorld() == null || !tl.getWorld().equals(loc.getWorld())) continue;
+            double d = tl.distance(loc);
+            if (d <= radius && d < bestD) { bestD = d; best = t; }
+        }
+        return best;
+    }
+
+    /** Nearest temple within the configured cure radius of a location (GUI gate). */
+    public Temple nearestTempleTo(Location loc) {
+        return nearestTemple(loc, cfg().getDouble("cure.temple-radius", 16));
+    }
+
+    private double baseCureCost(String requiredTier) {
+        return switch (requiredTier) {
+            case "SHRINE" -> cfg().getDouble("cure.cost.shrine", 25);
+            case "CATHEDRAL" -> cfg().getDouble("cure.cost.cathedral", 400);
+            default -> cfg().getDouble("cure.cost.temple", 100);
+        };
+    }
+
+    /**
+     * Officiant qualification: the officiant's own faction holds the
+     * temple's faith as its state faith, OR a PRIEST citizen of that
+     * faith is present — within the cure radius of the temple when the
+     * citizen's location is known, else a priest owned by the temple's
+     * faction with matching faith stands in for presence.
+     */
+    private boolean priestPresent(Player officiant, Temple temple, Location templeLoc, double radius) {
+        if (officiant != null && factions.available()) {
+            FactionsHook.FactionInfo f = factions.factionOf(officiant.getUniqueId());
+            if (f != null && temple.religionId().equals(stateFaithOf(f.id()))) return true;
+        }
+        if (npcs.available()) {
+            for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+                if (!c.alive() || !c.priest()) continue;
+                if (!temple.religionId().equals(faithOfNpc(c.id()))) continue;
+                Location cl = npcs.citizenLocation(c.id());
+                if (cl != null && templeLoc != null) {
+                    if (cl.getWorld() != null && cl.getWorld().equals(templeLoc.getWorld())
+                            && cl.distance(templeLoc) <= radius) return true;
+                } else if (temple.factionId().equals(c.ownerFactionId())) return true;
+            }
+        }
+        return false;
+    }
+
+    private String depositOffering(Temple temple, double amount) {
+        if (amount > 0 && factions.available() && factions.treasuryDeposit(temple.factionId(), amount))
+            return " The offering was deposited into the temple faction's treasury.";
+        return " The offering was consumed by the rite.";
+    }
+
+    /** Theocracy bonus: cure prestige accrues to the temple's faction, once per patient per window. */
+    private void grantCurePrestige(Temple temple, UUID patientId, long now) {
+        if (!factions.available() || temple.factionId() == null || patientId == null) return;
+        FactionsHook.FactionInfo fi = factions.byId(temple.factionId());
+        if (fi == null || !"theocracy".equalsIgnoreCase(fi.governmentId())) return;
+        long window = cfg().getLong("cure.prestige-window-days", 30) * 86_400_000L;
+        if (!CureMath.prestigeAllowed(data.lastCurePrestige.getOrDefault(patientId, 0L), now, window)) return;
+        data.pendingCurePrestige.merge(temple.factionId(), cfg().getDouble("cure.prestige-points", 5), Double::sum);
+        data.lastCurePrestige.put(patientId, now);
+    }
+
+    /** Pending cure prestige for a faction (consumed by the future Crown plugin via ArgutusFaith). */
+    public double pendingCurePrestige(UUID factionId) {
+        return factionId == null ? 0 : data.pendingCurePrestige.getOrDefault(factionId, 0.0);
+    }
+
+    public void consumeCurePrestige(UUID factionId) {
+        if (factionId == null) return;
+        data.pendingCurePrestige.remove(factionId);
+        save();
+    }
+
+    /** Vampire players and citizens within 32 blocks of the viewer (command / GUI listing). */
+    public List<CureCandidate> cureCandidates(Player viewer) {
+        List<CureCandidate> out = new ArrayList<>();
+        if (viewer == null || viewer.getWorld() == null) return out;
+        double radius = 32;
+        if (races.available()) {
+            for (Player p : plugin.getServer().getOnlinePlayers()) {
+                if (p.getWorld() == null || !p.getWorld().equals(viewer.getWorld())) continue;
+                if (p.getLocation().distance(viewer.getLocation()) > radius) continue;
+                if (races.isVampire(p.getUniqueId()))
+                    out.add(new CureCandidate(p.getName(), "PLAYER", p.getUniqueId(), null, ""));
+            }
+        }
+        if (npcs.available()) {
+            for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+                if (!c.alive() || !c.vampire()) continue;
+                Location cl = npcs.citizenLocation(c.id());
+                if (cl == null || cl.getWorld() == null || !cl.getWorld().equals(viewer.getWorld())) continue;
+                if (cl.distance(viewer.getLocation()) > radius) continue;
+                String nm = c.name() == null || c.name().isEmpty() ? c.id().toString() : c.name();
+                out.add(new CureCandidate(nm, "CITIZEN", null, c.id(), c.race() == null ? "" : c.race()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The vampire CURE RITE for a player patient, performed by the
+     * officiant at the nearest registered temple. Returns a
+     * player-facing result ("FAILED: ..." on any refusal/failure).
+     * The PATIENT pays the offering; on a CATHEDRAL rite failure the
+     * offering is consumed and ArgutusRaces softens the sunlight.
+     */
+    public String performCure(Player officiant, Player patient) {
+        if (officiant == null || patient == null) return "FAILED: an officiant and a patient are required.";
+        if (!races.available()) return "FAILED: the cure rite is unavailable — ArgutusRaces is not present.";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Temple temple = nearestTemple(patient.getLocation(), radius);
+        if (temple == null) return "FAILED: no temple is near " + patient.getName()
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        if (!races.isVampire(patient.getUniqueId()))
+            return "FAILED: " + patient.getName() + " is not a vampire.";
+        long now = System.currentTimeMillis();
+        long since = races.vampireSinceMillis(patient.getUniqueId());
+        long age = since > 0 ? now - since : now; // unknown onset reads as ancient (CATHEDRAL)
+        String required = CureMath.tierForAge(age,
+                cfg().getLong("cure.fresh-days", 1) * 86_400_000L,
+                cfg().getLong("cure.established-days", 30) * 86_400_000L);
+        if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
+            return "FAILED: this vampirism is too old — it requires a " + required
+                    + " (this is a " + temple.tier() + ").";
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        CureMath.Posture posture = CureMath.posture(rel.tenets());
+        if (posture == CureMath.Posture.REFUSE) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName()
+                    + " (faith will not cure; the asking was reported)");
+            save();
+            return "FAILED: " + rel.name() + " will not cure vampirism — its tenets embrace death and undeath."
+                    + " Its priests may report that you asked.";
+        }
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        double amount = CureMath.cost(baseCureCost(required), posture,
+                cfg().getDouble("cure.mission-multiplier", 0.5));
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(patient.getUniqueId(), amount))
+                return "FAILED: " + patient.getName() + " cannot pay the offering of " + fmt(amount) + ".";
+        }
+        double failChance = CureMath.failureChance(required, cfg().getDouble("cure.cathedral-failure-chance", 0.25));
+        if (failChance > 0 && random.nextDouble() < failChance) {
+            races.noteFailedCure(patient.getUniqueId());
+            data.addEvent(now + "|CURE_FAILED faith=" + rel.id() + " patient=" + patient.getName() + " tier=" + required);
+            save();
+            return "FAILED: the rite fails — but the sun feels weaker on your skin, for a time."
+                    + " The offering of " + fmt(amount) + " was consumed.";
+        }
+        if (!races.cureVampire(patient.getUniqueId())) {
+            if (amount > 0) vault.deposit(patient.getUniqueId(), amount); // refund — the curse would not lift
+            return "FAILED: the rite could not lift the curse — the offering was returned.";
+        }
+        String depositNote = depositOffering(temple, amount);
+        grantCurePrestige(temple, patient.getUniqueId(), now);
+        // §F13.7 (R49): the cure is PROVISIONAL — CURED-UNCONFIRMED until the
+        // confirmation pilgrimage is walked inside the deadline.
+        markCuredUnconfirmed(PilgrimState.playerKey(patient.getUniqueId()), patient.getName(),
+                rel.id(), temple.tier() + " of " + rel.name(), now);
+        data.addEvent(now + "|CURE faith=" + rel.id() + " patient=" + patient.getName()
+                + " tier=" + required + " offering=" + fmt(amount) + " (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
+        save();
+        return "The rite is complete — " + patient.getName() + " is cured of vampirism at the "
+                + temple.tier() + " of " + rel.name() + ". Offering: " + fmt(amount) + "." + depositNote
+                + " §6The cure is PROVISIONAL: walk the confirmation pilgrimage to a holy site of "
+                + rel.name() + " within " + cfg().getLong("pilgrimage.confirmation-deadline-days", 30)
+                + " days, or the vampirism returns — in stages (§F13.7).";
+    }
+
+    /**
+     * The cure rite for an NPC citizen patient. Design choices (1.1.0):
+     * citizens have no recorded vampire-onset, so they are treated as
+     * ESTABLISHED — a TEMPLE-tier rite is always required — and there is
+     * NO failure roll for citizens. Citizens have no Vault account, so
+     * the OFFICIANT pays the offering. A citizen whose own faith
+     * embraces UNDEATH/DEATH refuses the rite outright; a faithless
+     * citizen adopts the curing faith on success.
+     */
+    public String performCureOnCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return "FAILED: an officiant and a citizen are required.";
+        if (!npcs.available()) return "FAILED: citizen cure is unavailable — ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo citizen = npcs.citizenById(citizenId);
+        if (citizen == null) return "FAILED: no such citizen.";
+        String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
+        if (!citizen.vampire())
+            return "FAILED: " + cname + " is not a vampire (or the citizen record carries no subrace).";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location patientLoc = npcs.citizenLocation(citizenId);
+        if (patientLoc == null) patientLoc = officiant.getLocation(); // unlocated citizen: the officiant's temple stands in
+        Temple temple = nearestTemple(patientLoc, radius);
+        if (temple == null) return "FAILED: no temple is near " + cname
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        String required = CureMath.TEMPLE; // citizens: established age, TEMPLE tier (see javadoc)
+        if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
+            return "FAILED: a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").";
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        long now = System.currentTimeMillis();
+        CureMath.Posture posture = CureMath.posture(rel.tenets());
+        if (posture == CureMath.Posture.REFUSE) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname
+                    + " (faith will not cure; the asking was reported)");
+            save();
+            return "FAILED: " + rel.name() + " will not cure vampirism — its tenets embrace death and undeath."
+                    + " Its priests may report that you asked.";
+        }
+        // Citizen willingness: a citizen of an UNDEATH/DEATH faith refuses the rite.
+        String ownFaith = faithOfNpc(citizenId);
+        Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
+        if (ownRel != null && CureMath.posture(ownRel.tenets()) == CureMath.Posture.REFUSE)
+            return "FAILED: " + cname + " refuses the rite — their own faith (" + ownRel.name() + ") embraces the condition.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        double amount = CureMath.cost(baseCureCost(required), posture,
+                cfg().getDouble("cure.mission-multiplier", 0.5));
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(officiant.getUniqueId(), amount))
+                return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
+        }
+        if (!npcs.setCitizenSubrace(citizenId, "")) {
+            if (amount > 0) vault.deposit(officiant.getUniqueId(), amount); // refund — record would not update
+            return "FAILED: the rite could not lift the curse — the citizen's record could not be updated, and your offering was returned.";
+        }
+        // §F13.7 split step: HALF the cure's drift step lands at the rite (the
+        // remainder waits on the confirmation pilgrimage). This replaces the
+        // 1.1.0 instant adoption for faithless citizens — the step IS the road.
+        addCureDriftStep(citizenId, temple.religionId(), 50.0);
+        markCuredUnconfirmed(PilgrimState.citizenKey(citizenId), cname,
+                rel.id(), temple.tier() + " of " + rel.name(), now);
+        String depositNote = depositOffering(temple, amount);
+        grantCurePrestige(temple, citizenId, now);
+        data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                + " tier=" + required + " offering=" + fmt(amount) + " paid-by-officiant"
+                + " (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
+        save();
+        return "The rite is complete — " + cname + " is cured of vampirism at the " + temple.tier()
+                + " of " + rel.name() + ". Offering: " + fmt(amount) + " (paid by you, the officiant — citizens hold no coin)."
+                + depositNote + " The cure is PROVISIONAL until the confirmation pilgrimage is walked (§F13.7).";
+    }
+
+    // ------------------------------------------------------------ affiliation (§F6)
+
+    /** A player's declared faith (§F6: voluntary, self-declared), "" when none. */
+    public String playerFaithOf(UUID playerId) {
+        return playerId == null ? "" : data.playerFaith.getOrDefault(playerId, "");
+    }
+
+    /**
+     * Declare (or leave) a personal faith. §F13.9: a pilgrimage declared
+     * under the old faith lapses at conversion. §F13.7: declaring a
+     * DIFFERENT faith before confirming lapses the pending confirmation
+     * (the relapse clock keeps running — the cure stays provisional).
+     */
+    public String setPlayerFaith(Player p, String religionId) {
+        if (p == null) return "FAILED: no player";
+        String target = religionId == null ? "" : religionId;
+        if (!target.isEmpty() && !data.religions.containsKey(target)) return "FAILED: unknown religion " + target;
+        String old = playerFaithOf(p.getUniqueId());
+        if (target.equals(old)) return "OK: your faith is already " + (target.isEmpty() ? "<none>" : religionName(target));
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(p.getUniqueId()));
+        st.setDisplayName(p.getName());
+        if (st.active() && !st.faith().equals(target)) {
+            st.clearJourney();
+            data.addEvent(System.currentTimeMillis() + "|PILGRIMAGE_LAPSED pilgrim=" + p.getName() + " reason=conversion (§F13.9)");
+        }
+        if ("UNCONFIRMED".equals(st.cureState()) && !target.equals(st.cureFaith())) {
+            st.setConfirmationLapsed(true);
+            data.addEvent(System.currentTimeMillis() + "|CONFIRMATION_LAPSED pilgrim=" + p.getName()
+                    + " (declared " + (target.isEmpty() ? "no faith" : target) + " before confirming, §F13.7)");
+        }
+        if (target.isEmpty()) data.playerFaith.remove(p.getUniqueId());
+        else data.playerFaith.put(p.getUniqueId(), target);
+        save();
+        return "OK: your declared faith is now " + (target.isEmpty() ? "<none>" : religionName(target));
+    }
+
+    // ------------------------------------------------------------ pilgrimage (§F13)
+
+    private long pgLong(String key, long def) { return cfg().getLong("pilgrimage." + key, def); }
+    private double pgDouble(String key, double def) { return cfg().getDouble("pilgrimage." + key, def); }
+    private int pgInt(String key, int def) { return cfg().getInt("pilgrimage." + key, def); }
+
+    /** The relic fact for a temple (§F13.2): Artifacts hook first, admin registry fallback. */
+    public String relicFaithAt(Temple t) {
+        if (t == null) return "";
+        String fromHook = artifacts.relicFaithAt(t.id(), t.locRef());
+        if (!fromHook.isEmpty()) return fromHook;
+        return data.relicTemples.getOrDefault(t.id(), "");
+    }
+
+    public boolean hasRelic(Temple t) { return !relicFaithAt(t).isEmpty() && relicFaithAt(t).equals(t.religionId()); }
+
+    /** §F13.9 similarity test between two faiths (schism kinship OR tenet overlap of the smaller set). */
+    public boolean similarFaiths(String a, String b) {
+        Religion ra = religion(a), rb = religion(b);
+        if (ra == null || rb == null) return a != null && a.equals(b);
+        return PilgrimageMath.similar(ra.id(), ra.parentId(), ra.tenets(), rb.id(), rb.parentId(), rb.tenets(),
+                pgDouble("similarity-tenet-overlap", 0.75));
+    }
+
+    /** Valid destinations for a faith (§F13.2): holy sites + relic temples of that faith. */
+    public List<Temple> destinationsFor(String faithId) {
+        List<Temple> out = new ArrayList<>();
+        if (faithId == null || faithId.isEmpty()) return out;
+        for (Temple t : data.temples.values())
+            if (PilgrimageMath.destinationEligible(t.religionId(), faithId, t.tier(), t.holySite(), hasRelic(t)))
+                out.add(t);
+        return out;
+    }
+
+    /** Find a destination by temple UUID string or by a name fragment (tier + faith name / locRef). */
+    public Temple findDestination(String faithId, String query) {
+        if (query == null) return null;
+        String q = query.trim().toLowerCase();
+        for (Temple t : destinationsFor(faithId)) {
+            if (t.id().toString().equalsIgnoreCase(query)) return t;
+            String label = (t.tier() + " of " + religionName(t.religionId()) + " " + t.locRef()).toLowerCase();
+            if (label.contains(q)) return t;
+        }
+        return null;
+    }
+
+    public PilgrimState pilgrimState(String key) { return data.pilgrim(key); }
+
+    /** Nearest temple of the given faith to a location within the pilgrimage temple radius (the home altar). */
+    public Temple nearestTempleOfFaith(Location loc, String faithId) {
+        double radius = pgDouble("temple-radius", 16);
+        Temple best = null; double bestD = Double.MAX_VALUE;
+        if (loc == null || loc.getWorld() == null) return null;
+        for (Temple t : data.temples.values()) {
+            if (!t.religionId().equals(faithId)) continue;
+            Location tl = NpcsHook.parseLocRef(t.locRef());
+            if (tl == null || tl.getWorld() == null || !tl.getWorld().equals(loc.getWorld())) continue;
+            double d = tl.distance(loc);
+            if (d <= radius && d < bestD) { bestD = d; best = t; }
+        }
+        return best;
+    }
+
+    private static double straightLine(Temple a, Temple b) {
+        Location la = NpcsHook.parseLocRef(a.locRef()), lb = NpcsHook.parseLocRef(b.locRef());
+        if (la == null || lb == null || la.getWorld() == null || !la.getWorld().equals(lb.getWorld()))
+            return -1; // different worlds / unlocated: distance cannot be proven — treated as failing the gate
+        return la.distance(lb);
+    }
+
+    /**
+     * The departure rite (§F13.3): declare at a home temple of the
+     * pilgrim's declared faith. dest2 != null = grand circuit (§F13.14,
+     * both stops relic temples, per-leg distance). Returns a
+     * player-facing result string.
+     */
+    public String declarePilgrimage(Player p, Temple dest, Temple dest2) {
+        if (p == null || dest == null) return "FAILED: a pilgrim and a destination are required.";
+        String faith = playerFaithOf(p.getUniqueId());
+        if (faith.isEmpty()) return "FAILED: you have declared no faith (§F6) — the faithless cannot pilgrimage. Declare one with /faith join <id>.";
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(p.getUniqueId()));
+        st.setDisplayName(p.getName());
+        Temple home = nearestTempleOfFaith(p.getLocation(), faith);
+        if (home == null) return "FAILED: kneel at a temple of " + religionName(faith)
+                + " to declare — the road begins at your local altar (within " + (int) pgDouble("temple-radius", 16) + " blocks).";
+        boolean circuit = dest2 != null;
+        // Confirmation detection (§F13.7): unconfirmed cure + destination of the CURING faith.
+        boolean confirmation = "UNCONFIRMED".equals(st.cureState()) && !st.confirmationLapsed()
+                && faith.equals(st.cureFaith()) && dest.religionId().equals(st.cureFaith());
+        long now = System.currentTimeMillis();
+        boolean firstEver = st.completions() == 0 && st.circuitCompletions() == 0;
+        if (!PilgrimageMath.mayDeclare(st.active(), st.cooldownUntil(), now, confirmation && firstEver))
+            return st.active() ? "FAILED: you already walk a pilgrimage — one at a time (§F13.1). Abandon it first if the road has changed."
+                    : "FAILED: the pilgrimage cooldown runs until " + new java.util.Date(st.cooldownUntil()) + " (§F13.6).";
+        String err = validateDestination(home, dest, faith, circuit ? "first" : null);
+        if (err != null) return err;
+        if (circuit) {
+            if (!hasRelic(dest) || !hasRelic(dest2))
+                return "FAILED: a grand circuit chains two RELIC temples (§F13.14) — both stops must house a relic of your faith.";
+            err = validateDestination(dest, dest2, faith, "second");
+            if (err != null) return err;
+            if (dest.id().equals(dest2.id())) return "FAILED: a circuit visits TWO relic temples, not the same one twice.";
+        }
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        st.setStatus("ACTIVE"); st.setFaith(faith); st.setHomeTempleId(home.id());
+        st.setDestTempleId(dest.id()); st.setDest2TempleId(circuit ? dest2.id() : null);
+        st.setHomeFactionId(f == null ? null : f.id());
+        st.setDepartedAt(now); st.setLeg(0); st.setCircuit(circuit); st.setConfirmation(confirmation);
+        st.setRiteDoneFirstLeg(false); st.setProtectionVoided(false);
+        data.addEvent(now + "|PILGRIMAGE_DECLARED pilgrim=" + p.getName() + " faith=" + faith
+                + " dest=" + dest.tier() + "@" + dest.locRef() + (circuit ? " circuit+" + dest2.locRef() : "")
+                + (confirmation ? " CONFIRMATION" : ""));
+        save();
+        return "The road is declared: " + religionName(faith) + " — from this altar to the " + dest.tier()
+                + " at " + dest.locRef() + (circuit ? ", then on to the " + dest2.tier() + " at " + dest2.locRef() + " (GRAND CIRCUIT)" : "")
+                + ". Walk it honestly — fast travel voids the journey (R50)."
+                + (confirmation ? " §6This road CONFIRMS your cure." : "");
+    }
+
+    private String validateDestination(Temple from, Temple dest, String faith, String legLabel) {
+        if (!PilgrimageMath.destinationEligible(dest.religionId(), faith, dest.tier(), dest.holySite(), hasRelic(dest)))
+            return "FAILED: that is not a holy site or relic temple of " + religionName(faith) + " (§F13.2).";
+        double d = straightLine(from, dest);
+        double min = pgDouble("min-distance", 600);
+        if (!PilgrimageMath.distanceOk(d, min, from.id().equals(dest.id())))
+            return "FAILED: the " + (legLabel == null ? "" : legLabel + " ") + "road is too short — "
+                    + (d < 0 ? "the distance cannot be proven (different worlds)" : (int) d + " blocks")
+                    + " of the required " + (int) min + ". The road is the rite (§F13.3).";
+        return null;
+    }
+
+    /** Abandon: free and unpunished (§F13.1). Also the admin/RCON lapse override (§F13.11). */
+    public String abandonPilgrimage(String key, String reason) {
+        PilgrimState st = data.pilgrim(key);
+        if (st == null || !st.active()) return "FAILED: no active pilgrimage.";
+        st.clearJourney();
+        data.addEvent(System.currentTimeMillis() + "|PILGRIMAGE_LAPSED pilgrim=" + st.displayName() + " reason=" + reason);
+        save();
+        return "OK: the pilgrimage has lapsed (" + reason + "). No penalty; the road may be declared again.";
+    }
+
+    /** Honest-travel void (R50) / death lapse (§F13.3): no cooldown either way. */
+    public void lapsePilgrimage(String key, String reason) {
+        PilgrimState st = data.pilgrim(key);
+        if (st == null || !st.active()) return;
+        st.clearJourney();
+        data.addEvent(System.currentTimeMillis() + "|PILGRIMAGE_LAPSED pilgrim=" + st.displayName() + " reason=" + reason);
+        save();
+    }
+
+    /**
+     * The rite at the current destination's altar (§F13.5). offering < 0
+     * = the configured player default. Re-validates the destination
+     * (a relic at its CURRENT home; a lost site fails the rite honestly
+     * and lapses the pilgrimage with NO cooldown).
+     */
+    public String performRite(Player p, double offering) {
+        PilgrimState st = data.pilgrim(PilgrimState.playerKey(p.getUniqueId()));
+        if (st == null || !"ACTIVE".equals(st.status())) return "FAILED: you walk no pilgrimage awaiting a rite.";
+        Temple dest = data.temples.get(st.currentDest());
+        long now = System.currentTimeMillis();
+        if (dest == null || !PilgrimageMath.destinationEligible(dest.religionId(), st.faith(), dest.tier(), dest.holySite(), hasRelic(dest))) {
+            st.clearJourney();
+            data.addEvent(now + "|PILGRIMAGE_LAPSED pilgrim=" + p.getName() + " reason=destination-lost (§F13.5, no cooldown)");
+            save();
+            return "The destination is lost — temple destroyed, rededicated, or its relic gone. The pilgrimage lapses at the door with NO cooldown: the road was walked; the failure was the world's (§F13.5).";
+        }
+        Location dl = NpcsHook.parseLocRef(dest.locRef());
+        if (dl == null || dl.getWorld() == null || !dl.getWorld().equals(p.getWorld())
+                || dl.distance(p.getLocation()) > pgDouble("temple-radius", 16))
+            return "FAILED: you are not at the destination altar (the " + dest.tier() + " at " + dest.locRef() + ").";
+        Temple home = data.temples.get(st.homeTempleId());
+        Temple legFrom = st.circuit() && st.leg() == 1 ? data.temples.get(st.destTempleId()) : home;
+        if (legFrom != null) {
+            String err = validateDestination(legFrom, dest, st.faith(), null);
+            if (err != null) return err + " (re-checked at the rite, §F13.3)";
+        }
+        double amount = offering < 0 ? pgDouble("offering-player-default", 25) : offering;
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(p.getUniqueId(), amount))
+                return "FAILED: you cannot pay the offering of " + fmt(amount) + " (offer 0 is always allowed — the journey is the cost).";
+            depositOffering(dest, amount);
+        }
+        dest.addPilgrimTraffic(1);
+        data.addEvent(now + "|PILGRIMAGE_RITE pilgrim=" + p.getName() + " at " + dest.tier() + "@" + dest.locRef()
+                + " offering=" + fmt(amount) + (st.circuit() ? " leg=" + (st.leg() + 1) : ""));
+        if (st.circuit() && st.leg() == 0) {
+            st.setLeg(1); st.setRiteDoneFirstLeg(true);
+            save();
+            return "The first rite is done — the saint has been visited. The road again: on to the "
+                    + data.temples.get(st.dest2TempleId()).tier() + " at " + data.temples.get(st.dest2TempleId()).locRef()
+                    + ", and then HOME — a pilgrimage completes on return (§F13.6).";
+        }
+        st.setStatus("RITE_DONE"); st.setRiteAt(now);
+        save();
+        return "The rite is complete at the " + dest.tier() + " of " + religionName(st.faith())
+                + ". Now go home and live differently: close the pilgrimage by entering your home faction's land, "
+                + "or kneel at a home altar and close it (§F13.6, R48 — both are law).";
+    }
+
+    /** R48 auto close-out: called by the movement listener when a RITE_DONE pilgrim enters home-faction land. */
+    public void tryHomeLandClose(Player p) {
+        PilgrimState st = data.pilgrim(PilgrimState.playerKey(p.getUniqueId()));
+        if (st == null || !"RITE_DONE".equals(st.status())) return;
+        if (!factions.available()) return;
+        var owner = factions.claimOwnerAt(p.getLocation());
+        if (owner == null) return;
+        if (owner.id().equals(st.homeFactionId())) closePilgrimage(p);
+    }
+
+    /** The kneel-at-home close-out (R48): at any temple of the pilgrim's faith after the rite. */
+    public String closePilgrimage(Player p) {
+        PilgrimState st = data.pilgrim(PilgrimState.playerKey(p.getUniqueId()));
+        if (st == null || !"RITE_DONE".equals(st.status()))
+            return "FAILED: no completed rite awaits a close-out — finish the road first (§F13.5).";
+        String name = p.getName();
+        applyCompletion(st, System.currentTimeMillis());
+        save();
+        return "The pilgrimage is COMPLETE — " + name + " has come home from the road (§F13.6). "
+                + "It is announced to the world (R51) and entered in your pilgrim record.";
+    }
+
+    /** Shared completion effects (§F13.6 + §F13.14 + confirmation §F13.7). Mutates state; caller saves. */
+    private void applyCompletion(PilgrimState st, long now) {
+        Temple dest = data.temples.get(st.destTempleId());
+        Temple dest2 = st.dest2TempleId() == null ? null : data.temples.get(st.dest2TempleId());
+        boolean circuit = st.circuit();
+        boolean confirmation = st.confirmation();
+        String faith = st.faith();
+        st.setCompletions(st.completions() + 1);
+        if (circuit) st.setCircuitCompletions(st.circuitCompletions() + 1);
+        if (dest != null) st.visited().add(dest.id().toString());
+        if (dest2 != null) st.visited().add(dest2.id().toString());
+        // Certainty + inspiration (§F13.6; circuit scales per §F13.14).
+        double cMult = circuit ? pgDouble("circuit-certainty-mult", 0.35) : pgDouble("certainty-susceptibility-mult", 0.5);
+        long cDays = circuit ? pgLong("circuit-certainty-days", 150) : pgLong("certainty-days", 90);
+        st.setCertaintyMult(cMult); st.setCertaintyUntil(now + cDays * 86_400_000L);
+        st.setInspirationMult(circuit ? pgDouble("circuit-inspiration-mult", 1.5) : 1.0);
+        st.setInspirationUntil(now + pgLong("inspiration-days", 14) * 86_400_000L);
+        st.setCooldownUntil(now + pgLong("cooldown-days", 30) * 86_400_000L);
+        // Crown ledger seam (§F13.6): ONE event class, counted inside the caps.
+        int weight = circuit ? pgInt("circuit-ledger-weight", 2) : 1;
+        UUID homeFaction = st.homeFactionId();
+        if (homeFaction != null && PilgrimageMath.countsForLedger(st.lastCountedAt(), now,
+                pgLong("ledger-window-days", 90) * 86_400_000L,
+                countedForFaction(homeFaction, now), pgInt("ledger-faction-cap", 10), weight)) {
+            data.pilgrimageLedger.add(homeFaction + "|" + st.key() + "|" + weight + "|" + now);
+            st.setLastCountedAt(now);
+        }
+        // Confirmation (§F13.7): halts any relapse in progress, remainder lands.
+        String confirmNote = "";
+        if (confirmation && "UNCONFIRMED".equals(st.cureState())) {
+            int stage = Math.max(st.relapseStage(),
+                    PilgrimageMath.relapseStageAt(st.cureAt(), now, pgLong("confirmation-deadline-days", 30),
+                            pgLong("relapse-stage-days", 7), pgInt("relapse-stages", 4)));
+            if (PilgrimageMath.confirmationHaltsRelapse(stage, pgInt("relapse-stages", 4))) {
+                st.setCureState("CONFIRMED");
+                st.setCureSiteName(dest == null ? "" : dest.tier() + " at " + dest.locRef());
+                st.setRelapseStage(0); st.setRelapseToldStage(0);
+                if (st.citizen()) addCureDriftStep(st.personId(), st.cureFaith(), 50.0); // the remainder lands in full
+                confirmNote = " THE CURE IS CONFIRMED — cured at " + st.cureTempleName()
+                        + ", confirmed at " + st.cureSiteName() + ".";
+                data.addEvent(now + "|CURE_CONFIRMED pilgrim=" + st.displayName() + " " + confirmNote.trim());
+            }
+        }
+        // Theater (R51): bridge post + Gazette entry — Tyler's carve-out.
+        String siteNames = (dest == null ? "a holy site" : "the " + dest.tier() + " of " + religionName(faith) + " at " + dest.locRef())
+                + (dest2 == null ? "" : " and the " + dest2.tier() + " at " + dest2.locRef());
+        String line = "PILGRIMAGE COMPLETE: " + st.displayName() + " returned from " + siteNames
+                + " — departed " + new java.util.Date(st.departedAt()) + ", returned " + new java.util.Date(now)
+                + (circuit ? " (GRAND CIRCUIT)" : "") + "." + confirmNote;
+        data.theater.add(line);
+        data.addEvent(now + "|" + line);
+        if (st.citizen() && homeFaction != null) data.citizenCompletions.add(homeFaction + "|" + now);
+        st.clearJourney();
+    }
+
+    private int countedForFaction(UUID factionId, long now) {
+        long period = pgLong("ledger-period-days", 30) * 86_400_000L;
+        int n = 0;
+        for (String e : data.pilgrimageLedger) {
+            String[] parts = e.split("\\|", -1);
+            if (parts.length != 4 || !parts[0].equals(factionId.toString())) continue;
+            try {
+                if (now - Long.parseLong(parts[3]) < period) n += Integer.parseInt(parts[2]);
+            } catch (NumberFormatException ignored) {}
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------ citizen pilgrims (§F13.4)
+
+    public String citizenPolicy(UUID factionId) {
+        return factionId == null ? "LEADER" : data.citizenPilgrimagePolicy.getOrDefault(factionId, "LEADER");
+    }
+
+    public void setCitizenPolicy(UUID factionId, String policy) {
+        if (factionId == null || policy == null) return;
+        String p = policy.trim().toUpperCase();
+        if (!p.equals("OPEN") && !p.equals("LEADER") && !p.equals("CLOSED")) return;
+        data.citizenPilgrimagePolicy.put(factionId, p);
+        save();
+    }
+
+    private int citizenConcurrent(UUID factionId) {
+        int n = 0;
+        for (PilgrimState s : data.pilgrims.values())
+            if (s.citizen() && s.active() && factionId.equals(s.homeFactionId())) n++;
+        return n;
+    }
+
+    private int citizenCompletionsInPeriod(UUID factionId, long now) {
+        long period = pgLong("citizen-period-days", 30) * 86_400_000L;
+        int n = 0;
+        for (String e : data.citizenCompletions) {
+            String[] parts = e.split("\\|", -1);
+            if (parts.length == 2 && parts[0].equals(factionId.toString())) {
+                try { if (now - Long.parseLong(parts[1]) < period) n++; } catch (NumberFormatException ignored) {}
+            }
+        }
+        return n;
+    }
+
+    /**
+     * Send a citizen on pilgrimage (the grant act — §F13.4's request
+     * family is granted here until the /npc requests surface carries
+     * the Faith request kind; the Director/faction-policy gate is
+     * enforced by the caller surface). Caps enforced (§F13.4).
+     */
+    public String sendCitizenPilgrimage(UUID citizenId, Temple dest, Temple dest2) {
+        if (!npcs.available()) return "FAILED: ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
+        if (c == null) return "FAILED: no such citizen.";
+        String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        String faith = faithOfNpc(citizenId);
+        if (faith.isEmpty()) return "FAILED: " + cname + " has no faith — the faithless cannot pilgrimage.";
+        if (c.ownerFactionId() == null) return "FAILED: " + cname + " belongs to no faction.";
+        if ("CLOSED".equals(citizenPolicy(c.ownerFactionId())))
+            return "FAILED: the faction's citizen-pilgrimage policy is CLOSED (§F13.10).";
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
+        st.setDisplayName(cname);
+        if (st.active()) return "FAILED: " + cname + " is already on the road.";
+        if (citizenConcurrent(c.ownerFactionId()) >= pgInt("citizen-concurrent-cap", 3))
+            return "FAILED: the faction already has " + pgInt("citizen-concurrent-cap", 3) + " citizens on the road (cap, §F13.4).";
+        long now = System.currentTimeMillis();
+        if (citizenCompletionsInPeriod(c.ownerFactionId(), now) >= pgInt("citizen-period-cap", 6))
+            return "FAILED: the faction's citizen completions are capped for this period (§F13.4).";
+        // Home temple: the faction's temple of the citizen's faith nearest the citizen.
+        Temple home = null;
+        Location cl = npcs.citizenLocation(citizenId);
+        for (Temple t : data.templesOfFactionAndFaith(c.ownerFactionId(), faith)) if (home == null) home = t;
+        if (home == null) return "FAILED: the faction holds no temple of " + religionName(faith) + " for " + cname + " to depart from.";
+        String err = validateDestination(home, dest, faith, null);
+        if (err != null) return err;
+        boolean circuit = dest2 != null;
+        if (circuit) {
+            if (!hasRelic(dest) || !hasRelic(dest2)) return "FAILED: a grand circuit chains two RELIC temples (§F13.14).";
+            err = validateDestination(dest, dest2, faith, "second");
+            if (err != null) return err;
+        }
+        boolean confirmation = "UNCONFIRMED".equals(st.cureState()) && !st.confirmationLapsed()
+                && faith.equals(st.cureFaith()) && dest.religionId().equals(st.cureFaith());
+        double dist = Math.max(0, straightLine(home, dest));
+        int outDays = PilgrimageMath.transitDays(dist, pgDouble("citizen-blocks-per-day", 500));
+        int backDays = outDays;
+        if (circuit) {
+            double leg2 = Math.max(0, straightLine(dest, dest2));
+            double homeLeg = Math.max(0, straightLine(dest2, home));
+            outDays += PilgrimageMath.transitDays(leg2, pgDouble("citizen-blocks-per-day", 500));
+            backDays = PilgrimageMath.transitDays(homeLeg, pgDouble("citizen-blocks-per-day", 500));
+        }
+        st.setStatus("ACTIVE"); st.setFaith(faith); st.setHomeTempleId(home.id());
+        st.setDestTempleId(dest.id()); st.setDest2TempleId(circuit ? dest2.id() : null);
+        st.setHomeFactionId(c.ownerFactionId()); st.setDepartedAt(now);
+        st.setCircuit(circuit); st.setConfirmation(confirmation); st.setProtectionVoided(false);
+        st.setCitizenPhase("OUTBOUND");
+        st.setCitizenDepartDay(LocalDate.now(ZoneId.of(cfg().getString("timezone", "America/Detroit"))).toEpochDay());
+        st.setCitizenOutboundDays(outDays); st.setCitizenReturnDays(backDays); st.setCitizenRiteDone(false);
+        // Theater (R51): a party's departure is NEWS.
+        data.theater.add("PILGRIMS DEPART: " + cname + " of " + religionName(faith) + " walks to the "
+                + dest.tier() + " at " + dest.locRef() + (circuit ? ", then the " + dest2.tier() + " at " + dest2.locRef() + " (GRAND CIRCUIT)" : "")
+                + " — the desk stands empty until they return (§F13.4).");
+        data.addEvent(now + "|CITIZEN_PILGRIMAGE_DEPART citizen=" + cname + " faith=" + faith + " dest=" + dest.locRef());
+        save();
+        return "OK: " + cname + " departs on pilgrimage to the " + dest.tier() + " of " + religionName(faith)
+                + " (" + outDays + "d out, " + pgLong("stay-days", 1) + "d stay, " + backDays + "d home).";
+    }
+
+    /** Daily advance of citizen journeys (§F13.4/§F13.5): transit → stay (rite) → return → completion on RETURN. */
+    private void citizenPilgrimageDaily(long now) {
+        long today = LocalDate.now(ZoneId.of(cfg().getString("timezone", "America/Detroit"))).toEpochDay();
+        int stayDays = (int) pgLong("stay-days", 1);
+        List<PilgrimState> snapshot = new ArrayList<>(data.pilgrims.values());
+        for (PilgrimState st : snapshot) {
+            if (!st.citizen() || !"ACTIVE".equals(st.status()) || st.citizenPhase().isEmpty()) continue;
+            long elapsed = today - st.citizenDepartDay();
+            PilgrimageMath.CitizenPhase phase = PilgrimageMath.citizenPhase(elapsed,
+                    st.citizenOutboundDays(), stayDays, st.citizenReturnDays());
+            if (phase == PilgrimageMath.CitizenPhase.STAY && !st.citizenRiteDone()) {
+                Temple dest = data.temples.get(st.currentDest());
+                if (dest == null || !PilgrimageMath.destinationEligible(dest.religionId(), st.faith(), dest.tier(), dest.holySite(), hasRelic(dest))) {
+                    // Destination lost mid-road (§F13.5): lapses at the door, no cooldown; the citizen walks home uncompleted.
+                    data.theater.add("PILGRIM RETURNS UNCOMPLETED: " + st.displayName() + " found the destination lost and came home (§F13.5).");
+                    data.addEvent(now + "|CITIZEN_PILGRIMAGE_LAPSED citizen=" + st.displayName() + " reason=destination-lost");
+                    st.clearJourney();
+                    continue;
+                }
+                // The rite: offering from the citizen's purse rails — citizens hold no
+                // Vault purse in Faith's store, so the offering is recorded as the
+                // temple's due under §F13.5's purse rules (never refused for poverty).
+                dest.addPilgrimTraffic(1);
+                st.setCitizenRiteDone(true);
+                if (st.circuit() && st.leg() == 0) { st.setLeg(1); st.setCitizenRiteDone(false); }
+                data.addEvent(now + "|CITIZEN_PILGRIMAGE_RITE citizen=" + st.displayName() + " at " + dest.tier() + "@" + dest.locRef()
+                        + " offering=" + fmt(pgDouble("offering-citizen", 10)) + " (purse rules, §F13.5)");
+            }
+            if (phase == PilgrimageMath.CitizenPhase.DONE) {
+                String name = st.displayName();
+                applyCompletion(st, now);
+                data.addEvent(now + "|CITIZEN_PILGRIMAGE_HOME citizen=" + name);
+            } else {
+                st.setCitizenPhase(phase.name());
+            }
+        }
+    }
+
+    /** §F13.7: a cured citizen's confirmation request is the family's highest priority — auto-granted on the daily cycle unless policy is CLOSED. */
+    private void citizenConfirmationDaily(long now) {
+        if (!npcs.available()) return;
+        for (PilgrimState st : new ArrayList<>(data.pilgrims.values())) {
+            if (!st.citizen() || !"UNCONFIRMED".equals(st.cureState()) || st.confirmationLapsed() || st.active()) continue;
+            UUID cid = st.personId(); if (cid == null) continue;
+            NpcsHook.CitizenInfo c = npcs.citizenById(cid);
+            if (c == null || c.ownerFactionId() == null) continue;
+            if ("CLOSED".equals(citizenPolicy(c.ownerFactionId()))) continue;
+            // Destination: any eligible site of the curing faith meeting the distance rule from a home temple.
+            Temple home = null;
+            for (Temple t : data.templesOfFactionAndFaith(c.ownerFactionId(), st.cureFaith())) if (home == null) home = t;
+            if (home == null) continue;
+            for (Temple dest : destinationsFor(st.cureFaith())) {
+                if (validateDestination(home, dest, st.cureFaith(), null) == null) {
+                    sendCitizenPilgrimage(cid, dest, null);
+                    break;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ cure confirmation + R49 relapse (§F13.7)
+
+    /** Set by BOTH cure rites on success: the cure is PROVISIONAL from this instant. */
+    private void markCuredUnconfirmed(String key, String displayName, String cureFaith, String templeName, long now) {
+        PilgrimState st = data.pilgrimOrCreate(key);
+        st.setDisplayName(displayName);
+        st.setCureState("UNCONFIRMED"); st.setCureFaith(cureFaith); st.setCureTempleName(templeName);
+        st.setCureSiteName(""); st.setCureAt(now);
+        st.setRelapseStage(0); st.setRelapseToldStage(0); st.setConfirmationLapsed(false);
+    }
+
+    /** The cure's drift step, delivered in halves (§F13.7): progress points toward the curing faith (100 = conversion, FaithCoreMath). */
+    private void addCureDriftStep(UUID citizenId, String cureFaith, double points) {
+        if (citizenId == null || cureFaith == null || cureFaith.isEmpty()) return;
+        String current = data.citizenFaith.getOrDefault(citizenId, "");
+        if (cureFaith.equals(current)) return;
+        String prog = data.driftProgress.getOrDefault(citizenId, cureFaith + "|0");
+        String[] parts = prog.split("\\|", 2);
+        double p = (parts.length == 2 && parts[0].equals(cureFaith)) ? parseD(parts[1]) : 0;
+        p += points;
+        if (FaithCoreMath.driftConverts(p)) {
+            data.citizenFaith.put(citizenId, cureFaith);
+            data.driftProgress.remove(citizenId);
+        } else {
+            data.driftProgress.put(citizenId, cureFaith + "|" + p);
+        }
+    }
+
+    public String cureStateOf(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st == null ? "NONE" : st.cureState();
+    }
+
+    /**
+     * The R49 staged relapse, on the daily cycle: deadline → one stage
+     * per relapse-stage-days → FULL RELAPSE restores the VAMPIRE subrace
+     * (players via the Races seam; citizens via the NPCs subrace field).
+     * Each stage is recorded and TOLD to the person.
+     */
+    private void relapseDaily(long now) {
+        long deadlineDays = pgLong("confirmation-deadline-days", 30);
+        long stageDays = pgLong("relapse-stage-days", 7);
+        int maxStages = pgInt("relapse-stages", 4);
+        for (PilgrimState st : new ArrayList<>(data.pilgrims.values())) {
+            if (!"UNCONFIRMED".equals(st.cureState())) continue;
+            int stage = PilgrimageMath.relapseStageAt(st.cureAt(), now, deadlineDays, stageDays, maxStages);
+            if (stage <= st.relapseStage()) continue;
+            st.setRelapseStage(stage);
+            String stageName = PilgrimageMath.relapseStageName(stage);
+            data.addEvent(now + "|RELAPSE_STAGE pilgrim=" + st.displayName() + " stage=" + stage + " " + stageName + " (§F13.7 R49)");
+            tellPilgrim(st, "§c[Faith] The unconfirmed cure fails further: " + stageName
+                    + " (stage " + stage + " of " + maxStages + "). "
+                    + (stage < maxStages ? "The road is still there — complete the confirmation pilgrimage and the cure re-seals."
+                                         : "The vampirism has returned in full. Only a fresh cure starts over."));
+            st.setRelapseToldStage(stage);
+            if (stage >= maxStages) {
+                st.setCureState("VAMPIRE_AGAIN");
+                UUID id = st.personId();
+                if (id != null && st.citizen()) {
+                    if (npcs.available()) npcs.setCitizenSubrace(id, "VAMPIRE");
+                } else if (id != null) {
+                    boolean restored = races.restoreVampire(id);
+                    if (!restored) plugin.getLogger().warning("FULL RELAPSE for " + st.displayName()
+                            + ": ArgutusRaces does not expose restoreVampire(UUID) — the subrace restore is pending the Races seam (§F13.7).");
+                    data.addEvent(now + "|FULL_RELAPSE pilgrim=" + st.displayName() + " racesRestore=" + restored);
+                }
+            }
+        }
+    }
+
+    /** Tell the person (players live; citizens are recorded on their sheet via the event log + record view). */
+    private void tellPilgrim(PilgrimState st, String message) {
+        if (st.citizen()) return;
+        UUID id = st.personId();
+        if (id == null) return;
+        Player p = plugin.getServer().getPlayer(id);
+        if (p != null) p.sendMessage(message);
+    }
+
+    // ------------------------------------------------------------ pilgrim protection (§F13.8)
+
+    public boolean isActivePilgrim(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st != null && st.active();
+    }
+
+    /** Protection class for the ledger: PROTECTED / COMBATANT / ORDINARY (PilgrimageMath). */
+    public String protectionOf(UUID playerId, boolean escort) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return PilgrimageMath.protection(st != null && st.active(),
+                st != null && st.protectionVoided(), escort).name();
+    }
+
+    /** A pilgrim's own act voids their protection from that act onward (§F13.8). */
+    public void notePilgrimAct(UUID playerId, String act, boolean selfDefense) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        if (st == null || !st.active()) return;
+        Religion rel = religion(st.faith());
+        boolean warTenet = rel != null && rel.tenets().stream().anyMatch(t -> "WAR".equalsIgnoreCase(t));
+        if (PilgrimageMath.voidsProtection(act, warTenet, selfDefense)) {
+            st.setProtectionVoided(true);
+            data.addEvent(System.currentTimeMillis() + "|PILGRIM_PROTECTION_VOIDED pilgrim=" + st.displayName() + " act=" + act);
+            save();
+        }
+    }
+
+    /**
+     * PILGRIM KILL (§F13.8): ledgered at kill-atrocity-mult × the §13.1
+     * civilian-kill value AND fed to Faith's persecution ledger against
+     * the victim's faith. Called by Factions/NPCs when an ACTIVE,
+     * unvoided pilgrim is killed. Returns the atrocity value applied.
+     */
+    public double recordPilgrimKill(UUID victimPlayerId, UUID killerFactionId, double civilianKillValue) {
+        PilgrimState st = victimPlayerId == null ? null : data.pilgrim(PilgrimState.playerKey(victimPlayerId));
+        if (st == null || !st.active() || st.protectionVoided() || killerFactionId == null) return 0;
+        double value = PilgrimageMath.pilgrimKillAtrocity(civilianKillValue, pgDouble("kill-atrocity-mult", 2.0));
+        recordPersecution(st.faith(), killerFactionId, pgDouble("kill-persecution-points", 25));
+        data.addEvent(System.currentTimeMillis() + "|PILGRIM_KILL victim=" + st.displayName() + " faith=" + st.faith()
+                + " byFaction=" + killerFactionId + " atrocity=" + fmt(value) + " (2x class, §F13.8)");
+        lapsePilgrimage(st.key(), "slain on the road (§F13.8)");
+        save();
+        return value;
+    }
+
+    // ------------------------------------------------------------ blessing (Races SPEC Door 3 — Faith-owned)
+
+    /**
+     * The BLESSING rite for a player: officiated at a temple of a willing
+     * faith (cure-rite rails — priest present, offering INTO the temple),
+     * the recipient pays. While it holds, accidental vampirism cannot
+     * take root at all (transmission chance 0 — Races reads
+     * blessingActive). Renewal resets the clock.
+     */
+    public String performBlessing(Player officiant, Player recipient) {
+        if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Temple temple = nearestTemple(recipient.getLocation(), radius);
+        if (temple == null) return "FAILED: no temple is near " + recipient.getName() + " — the blessing is given at a temple.";
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
+            return "FAILED: " + rel.name() + " will not bless against the sickness — its tenets embrace death and undeath.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        double amount = cfg().getDouble("blessing.offering", 25);
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(recipient.getUniqueId(), amount))
+                return "FAILED: " + recipient.getName() + " cannot pay the blessing offering of " + fmt(amount) + ".";
+        }
+        String depositNote = depositOffering(temple, amount);
+        long now = System.currentTimeMillis();
+        long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
+        st.setDisplayName(recipient.getName());
+        st.setBlessingFaith(rel.id()); st.setBlessingUntil(until);
+        races.setBlessedUntil(recipient.getUniqueId(), until); // optional Races-side mirror; Faith owns the state
+        data.addEvent(now + "|BLESSING faith=" + rel.id() + " recipient=" + recipient.getName() + " until=" + until);
+        save();
+        return "The blessing of " + rel.name() + " rests on " + recipient.getName() + " — the sickness cannot take root "
+                + "while it holds (until " + new java.util.Date(until) + "). The bite still harms; the blessing stops the sickness, not the bite."
+                + " Offering: " + fmt(amount) + "." + depositNote;
+    }
+
+    /** The blessing rite for a citizen recipient: the OFFICIANT pays (citizens hold no Vault coin — cure rails). */
+    public String performBlessingOnCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return "FAILED: an officiant and a citizen are required.";
+        if (!npcs.available()) return "FAILED: citizen blessing is unavailable — ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
+        if (c == null) return "FAILED: no such citizen.";
+        String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location loc = npcs.citizenLocation(citizenId);
+        if (loc == null) loc = officiant.getLocation();
+        Temple temple = nearestTemple(loc, radius);
+        if (temple == null) return "FAILED: no temple is near " + cname + " — the blessing is given at a temple.";
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
+            return "FAILED: " + rel.name() + " will not bless against the sickness — its tenets embrace death and undeath.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present.";
+        double amount = cfg().getDouble("blessing.offering", 25);
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(officiant.getUniqueId(), amount))
+                return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
+        }
+        String depositNote = depositOffering(temple, amount);
+        long now = System.currentTimeMillis();
+        long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
+        st.setDisplayName(cname);
+        st.setBlessingFaith(rel.id()); st.setBlessingUntil(until);
+        data.addEvent(now + "|BLESSING_CITIZEN faith=" + rel.id() + " citizen=" + cname + " until=" + until);
+        save();
+        return "The blessing of " + rel.name() + " rests on " + cname + " until " + new java.util.Date(until)
+                + " — the sickness cannot take root while it holds. Offering: " + fmt(amount) + " (paid by you, the officiant)." + depositNote;
+    }
+
+    /** THE transmission-check seam (Races SPEC Door 3): true while a player's blessing holds. */
+    public boolean blessingActive(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st != null && PilgrimageMath.blessingActive(st.blessingUntil(), System.currentTimeMillis());
+    }
+
+    public boolean citizenBlessingActive(UUID citizenId) {
+        PilgrimState st = citizenId == null ? null : data.pilgrim(PilgrimState.citizenKey(citizenId));
+        return st != null && PilgrimageMath.blessingActive(st.blessingUntil(), System.currentTimeMillis());
+    }
+
+    public long blessingUntil(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st == null ? 0 : st.blessingUntil();
+    }
+
+    // ------------------------------------------------------------ theater + ledger seams (R51 / §F13.6)
+
+    /** Pending R51 theater posts (bridge → Armada #general-chat + Gazette). Non-destructive read. */
+    public List<String> pendingTheater() { return new ArrayList<>(data.theater); }
+
+    public void consumeTheater() { data.theater.clear(); save(); }
+
+    /** Pending Crown PILGRIMAGE_COMPLETION ledger events (§F13.6 — appended by the daily cycle's records, consumed by Crown). */
+    public List<String> pendingPilgrimageLedger() { return new ArrayList<>(data.pilgrimageLedger); }
+
+    public void consumePilgrimageLedger() { data.pilgrimageLedger.clear(); save(); }
+
+    /** Admin/RCON status (§F13.11): active pilgrimages + counted completions this period. */
+    public List<String> pilgrimageAdminStatus() {
+        List<String> out = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        int active = 0, counted = 0;
+        for (PilgrimState st : data.pilgrims.values()) if (st.active()) {
+            active++;
+            out.add("ACTIVE " + st.key() + " " + st.displayName() + " faith=" + st.faith()
+                    + " dest=" + st.currentDest() + (st.circuit() ? " CIRCUIT leg=" + st.leg() : "")
+                    + (st.confirmation() ? " CONFIRMATION" : "") + " phase=" + st.citizenPhase());
+        }
+        long period = pgLong("ledger-period-days", 30) * 86_400_000L;
+        for (String e : data.pilgrimageLedger) {
+            String[] parts = e.split("\\|", -1);
+            if (parts.length == 4) try { if (now - Long.parseLong(parts[3]) < period) counted += Integer.parseInt(parts[2]); }
+            catch (NumberFormatException ignored) {}
+        }
+        out.add(0, "Pilgrimages: active=" + active + ", Crown-counted completions (last "
+                + pgLong("ledger-period-days", 30) + "d, weighted)=" + counted
+                + ", theater pending=" + data.theater.size());
+        for (PilgrimState st : data.pilgrims.values())
+            if ("UNCONFIRMED".equals(st.cureState()))
+                out.add("UNCONFIRMED " + st.key() + " " + st.displayName() + " cureFaith=" + st.cureFaith()
+                        + " relapseStage=" + st.relapseStage() + "/" + pgInt("relapse-stages", 4)
+                        + (st.confirmationLapsed() ? " CONFIRMATION-LAPSED" : ""));
+        return out;
+    }
+
+    /** R53 daily re-read: an OCCUPIED site whose faiths have DIVERGED below the test transfers normally. */
+    private void similarityRecheckDaily(long now) {
+        for (Temple t : data.temples.values()) {
+            if (!t.occupied() || !t.holySite()) continue;
+            String holderFaith = stateFaithOf(t.factionId());
+            if (holderFaith.isEmpty() || holderFaith.equals(t.religionId())) continue;
+            if (!similarFaiths(t.religionId(), holderFaith)) {
+                String orig = t.religionId();
+                t.setReligionId(holderFaith); t.setOccupied(false);
+                data.addEvent(now + "|HOLY_SITE_TRANSFERRED " + t.tier() + " from " + orig + " to " + holderFaith
+                        + " (faiths diverged below the R53 similarity test, §F13.9)");
+            }
+        }
+    }
+
     // ------------------------------------------------------------ heresy / schism
 
     public Religion spawnHeresy(String parentId, String founderType, String founderId) {
@@ -495,6 +1540,10 @@ public final class FaithManager {
         driftDaily(now);
         heresyTempleContest();
         prophetDaily(now);
+        relapseDaily(now);              // §F13.7 R49 staged relapse
+        citizenConfirmationDaily(now);  // §F13.7 citizen confirmation requests (highest priority)
+        citizenPilgrimageDaily(now);    // §F13.4 citizen transit/stay/return
+        similarityRecheckDaily(now);    // §F13.9 R53 occupied-site divergence re-read
         save();
     }
 
@@ -573,6 +1622,24 @@ public final class FaithManager {
             double step = temples.isEmpty()
                     ? FaithCoreMath.dailyDrift(0, false, missionaryRate)
                     : FaithCoreMath.dailyDrift(templeRate, priest, 0);
+            // §F13.6 returned-pilgrim term (fifth FaithMath input): a pilgrim of the
+            // TARGET faith recently returned to this faction strengthens the drift —
+            // household/crew scope approximated by faction scope (NPCs owns households).
+            double inspRate = pgDouble("inspiration-percent-per-day", 0.05);
+            for (PilgrimState ps : data.pilgrims.values()) {
+                if (ps.inspirationUntil() <= now) continue;
+                boolean sameFaction = fid.equals(ps.homeFactionId())
+                        || (!ps.citizen() && ps.personId() != null && factions.available()
+                            && factions.factionOf(ps.personId()) != null && fid.equals(factions.factionOf(ps.personId()).id()));
+                if (sameFaction && targetFaith.equals(ps.faith()))
+                    step = FaithCoreMath.dailyDrift(step, false, inspRate * ps.inspirationMult());
+            }
+            // §F13.6 certainty: a completed pilgrim's susceptibility to drift AWAY
+            // from their own faith is multiplied down while certainty holds.
+            PilgrimState self = data.pilgrim(PilgrimState.citizenKey(c.id()));
+            if (self != null)
+                step = PilgrimageMath.driftStepWithCertainty(step, current, targetFaith,
+                        self.certaintyMult(), self.certaintyUntil() > now);
             String prog = data.driftProgress.getOrDefault(c.id(), targetFaith + "|0");
             String[] parts = prog.split("\\|", 2);
             double p = (parts.length == 2 && parts[0].equals(targetFaith)) ? parseD(parts[1]) : 0;

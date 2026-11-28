@@ -1,6 +1,7 @@
 package com.argutus.faith.store;
 
 import com.argutus.faith.model.FactionSettlement;
+import com.argutus.faith.model.PilgrimState;
 import com.argutus.faith.model.Religion;
 import com.argutus.faith.model.Temple;
 
@@ -29,6 +30,28 @@ public final class FaithData {
     public final List<String> events = new ArrayList<>();
     public final List<String> pendingReleases = new ArrayList<>();
     public final List<String> remnants = new ArrayList<>();
+    /** Cure rite (1.1.0): Theocracy prestige earned by cures, pending pickup by the Crown plugin — factionUuid -> points. */
+    public final Map<UUID, Double> pendingCurePrestige = new LinkedHashMap<>();
+    /** Cure rite (1.1.0): last time each patient earned cure prestige (window gate) — patientUuid -> epochMillis. */
+    public final Map<UUID, Long> lastCurePrestige = new LinkedHashMap<>();
+    /** Player affiliation (§F6): voluntary, self-declared — playerUuid -> religionId. */
+    public final Map<UUID, String> playerFaith = new LinkedHashMap<>();
+    /** Pilgrimage (§F13) + blessing records, keyed "P:<uuid>" / "C:<uuid>" (see PilgrimState). */
+    public final Map<String, PilgrimState> pilgrims = new LinkedHashMap<>();
+    /** R51 theater: pending bridge/Gazette posts (consumed by the bridge via ArgutusFaith.pendingTheater). */
+    public final List<String> theater = new ArrayList<>();
+    /** §F13.6 Crown seam: pending PILGRIMAGE_COMPLETION ledger events "factionUuid|personKey|weight|epochMillis". */
+    public final List<String> pilgrimageLedger = new ArrayList<>();
+    /** §F13.10: per-faction citizen-pilgrimage policy — factionUuid -> OPEN | LEADER | CLOSED (default LEADER). */
+    public final Map<UUID, String> citizenPilgrimagePolicy = new LinkedHashMap<>();
+    /** §F13.2 relic facts NOT supplied by the Artifacts hook (admin-set fallback) — templeUuid -> religionId. */
+    public final Map<UUID, String> relicTemples = new LinkedHashMap<>();
+    /** §F13.4 citizen period cap log — entries "factionUuid|epochMillis", one per citizen completion. */
+    public final List<String> citizenCompletions = new ArrayList<>();
+
+    public PilgrimState pilgrim(String key) { return pilgrims.get(key); }
+
+    public PilgrimState pilgrimOrCreate(String key) { return pilgrims.computeIfAbsent(key, PilgrimState::new); }
     public String lastDailyDate = "";
     public int heresySeq = 0;
 
@@ -86,6 +109,21 @@ public final class FaithData {
         m.put("events", new ArrayList<>(events));
         m.put("releases", new ArrayList<>(pendingReleases));
         m.put("remnants", new ArrayList<>(remnants));
+        List<String> cp = new ArrayList<>();
+        pendingCurePrestige.forEach((k, v) -> cp.add(k + "|" + v)); m.put("cure-prestige", cp);
+        List<String> cl = new ArrayList<>();
+        lastCurePrestige.forEach((k, v) -> cl.add(k + "|" + v)); m.put("cure-prestige-last", cl);
+        List<String> pf = new ArrayList<>();
+        playerFaith.forEach((k, v) -> pf.add(k + "|" + v)); m.put("player-faith", pf);
+        List<Map<String, Object>> pg = new ArrayList<>();
+        pilgrims.values().forEach(s -> pg.add(s.toMap())); m.put("pilgrims", pg);
+        m.put("theater", new ArrayList<>(theater));
+        m.put("pilgrimage-ledger", new ArrayList<>(pilgrimageLedger));
+        List<String> pol = new ArrayList<>();
+        citizenPilgrimagePolicy.forEach((k, v) -> pol.add(k + "|" + v)); m.put("citizen-policy", pol);
+        List<String> rt = new ArrayList<>();
+        relicTemples.forEach((k, v) -> rt.add(k + "|" + v)); m.put("relic-temples", rt);
+        m.put("citizen-completions", new ArrayList<>(citizenCompletions));
         m.put("last-daily", lastDailyDate); m.put("heresy-seq", heresySeq);
         return m;
     }
@@ -110,6 +148,30 @@ public final class FaithData {
         if (m.get("events") instanceof List<?> l) for (Object o : l) d.events.add(String.valueOf(o));
         if (m.get("releases") instanceof List<?> l) for (Object o : l) d.pendingReleases.add(String.valueOf(o));
         if (m.get("remnants") instanceof List<?> l) for (Object o : l) d.remnants.add(String.valueOf(o));
+        if (m.get("cure-prestige") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2);
+            if (p.length == 2) try { d.pendingCurePrestige.put(UUID.fromString(p[0]), Double.parseDouble(p[1])); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        if (m.get("cure-prestige-last") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2);
+            if (p.length == 2) try { d.lastCurePrestige.put(UUID.fromString(p[0]), Long.parseLong(p[1])); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        if (m.get("player-faith") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2); if (p.length == 2) d.playerFaith.put(UUID.fromString(p[0]), p[1]);
+        }
+        if (m.get("pilgrims") instanceof List<?> l) for (Object o : l)
+            if (o instanceof Map<?, ?> mm) { PilgrimState s = PilgrimState.fromMap((Map<String, Object>) mm); if (!s.key().isEmpty()) d.pilgrims.put(s.key(), s); }
+        if (m.get("theater") instanceof List<?> l) for (Object o : l) d.theater.add(String.valueOf(o));
+        if (m.get("pilgrimage-ledger") instanceof List<?> l) for (Object o : l) d.pilgrimageLedger.add(String.valueOf(o));
+        if (m.get("citizen-policy") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2); if (p.length == 2) d.citizenPilgrimagePolicy.put(UUID.fromString(p[0]), p[1]);
+        }
+        if (m.get("relic-temples") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2); if (p.length == 2) d.relicTemples.put(UUID.fromString(p[0]), p[1]);
+        }
+        if (m.get("citizen-completions") instanceof List<?> l) for (Object o : l) d.citizenCompletions.add(String.valueOf(o));
         d.lastDailyDate = String.valueOf(m.getOrDefault("last-daily", ""));
         d.heresySeq = m.get("heresy-seq") instanceof Number n ? n.intValue() : 0;
         return d;

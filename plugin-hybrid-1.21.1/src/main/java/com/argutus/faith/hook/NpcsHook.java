@@ -1,6 +1,9 @@
 package com.argutus.faith.hook;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Field;
@@ -27,9 +30,21 @@ import java.util.logging.Logger;
  */
 public final class NpcsHook {
 
-    public record CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state) {
+    /**
+     * Citizen census row. name/race/subrace/entityRef are OPTIONAL record
+     * reads (cure rite, ArgutusFaith 1.1.0): when the NPCs record does not
+     * expose them they read as "" and citizen cure simply stays disabled.
+     * subrace is the ArgutusNPCs record's own subrace field (e.g. VAMPIRE),
+     * written back through setCitizenSubrace for the citizen cure.
+     */
+    public record CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state,
+                              String name, String race, String subrace, String entityRef) {
+        public CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state) {
+            this(id, ownerFactionId, role, anchorRef, kind, state, "", "", "", "");
+        }
         public boolean alive() { return !"DEAD".equals(state) && !"QUIT".equals(state); }
         public boolean priest() { return "PRIEST".equalsIgnoreCase(role); }
+        public boolean vampire() { return subrace != null && subrace.toLowerCase().contains("vampir"); }
     }
 
     private final Logger logger;
@@ -37,6 +52,7 @@ public final class NpcsHook {
     private Object manager;
     private Method recordsMethod;
     private Method rId, rKind, rRole, rOwnerType, rOwnerId, rAnchor, rState;
+    private Method rName, rRace, rSubrace, rEntityRef;
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
@@ -71,6 +87,10 @@ public final class NpcsHook {
             rOwnerId = recClass.getMethod("ownerId");
             try { rAnchor = recClass.getMethod("anchorRef"); } catch (NoSuchMethodException ignored) { rAnchor = null; }
             try { rState = recClass.getMethod("state"); } catch (NoSuchMethodException ignored) { rState = null; }
+            try { rName = recClass.getMethod("name"); } catch (NoSuchMethodException ignored) { rName = null; }
+            try { rRace = recClass.getMethod("race"); } catch (NoSuchMethodException ignored) { rRace = null; }
+            try { rSubrace = recClass.getMethod("subrace"); } catch (NoSuchMethodException ignored) { rSubrace = null; }
+            try { rEntityRef = recClass.getMethod("entityRef"); } catch (NoSuchMethodException ignored) { rEntityRef = null; }
             ok = true;
             logger.info("ArgutusNpcs hooked - citizen faith census live.");
             return true;
@@ -82,6 +102,14 @@ public final class NpcsHook {
     }
 
     public boolean available() { return resolve(); }
+
+    private static String str(Method m, Object rec) {
+        if (m == null || rec == null) return "";
+        try {
+            Object v = m.invoke(rec);
+            return v == null ? "" : String.valueOf(v);
+        } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
+    }
 
     /** All citizen records (CITIZEN kind only), empty when the hook is unavailable. */
     public List<CitizenInfo> citizens() {
@@ -103,9 +131,81 @@ public final class NpcsHook {
                 out.add(new CitizenInfo((UUID) rId.invoke(rec), ownerFaction,
                         String.valueOf(rRole.invoke(rec)),
                         rAnchor != null ? String.valueOf(rAnchor.invoke(rec)) : "",
-                        kind, rState != null ? String.valueOf(rState.invoke(rec)) : "ACTIVE"));
+                        kind, rState != null ? String.valueOf(rState.invoke(rec)) : "ACTIVE",
+                        str(rName, rec), str(rRace, rec), str(rSubrace, rec), str(rEntityRef, rec)));
             }
         } catch (ReflectiveOperationException ignored) {}
         return out;
+    }
+
+    /** One citizen by id (enriched census row), or null when absent / hook unavailable. */
+    public CitizenInfo citizenById(UUID id) {
+        if (id == null) return null;
+        for (CitizenInfo c : citizens()) if (c.id().equals(id)) return c;
+        return null;
+    }
+
+    private Object rawRecord(UUID id) {
+        if (!resolve() || id == null) return null;
+        try {
+            Object all = recordsMethod.invoke(manager);
+            if (!(all instanceof Collection<?> col)) return null;
+            for (Object rec : col) {
+                if (rec == null) continue;
+                if (id.equals(rId.invoke(rec))) return rec;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return null;
+    }
+
+    /**
+     * Write a citizen's subrace on the NPCs record (reflective
+     * setSubrace(String)) and persist via the NPCs manager's save()
+     * when it exposes one. False on ANY failure — e.g. an NPCs build
+     * without the subrace field — which disables citizen cure.
+     */
+    public boolean setCitizenSubrace(UUID id, String subrace) {
+        if (!resolve() || id == null) return false;
+        try {
+            Object rec = rawRecord(id);
+            if (rec == null) return false;
+            Method setter;
+            try { setter = rec.getClass().getMethod("setSubrace", String.class); }
+            catch (NoSuchMethodException e) { return false; }
+            setter.invoke(rec, subrace == null ? "" : subrace);
+            try { manager.getClass().getMethod("save").invoke(manager); }
+            catch (NoSuchMethodException ignored) { /* record mutated in memory; NPCs saves on its own cadence */ }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /**
+     * Live location of a citizen: the spawned entity (entityRef parsed
+     * as an entity UUID) when present, else the anchorRef location.
+     * Null when neither resolves.
+     */
+    public Location citizenLocation(UUID id) {
+        CitizenInfo c = citizenById(id);
+        if (c == null) return null;
+        if (c.entityRef() != null && !c.entityRef().isBlank()) {
+            try {
+                Entity e = Bukkit.getEntity(UUID.fromString(c.entityRef().trim()));
+                if (e != null) return e.getLocation();
+            } catch (IllegalArgumentException ignored) {}
+        }
+        return parseLocRef(c.anchorRef());
+    }
+
+    /** Parse a "world;x;y;z" location ref (temple locRefs and citizen anchors share the format). */
+    public static Location parseLocRef(String ref) {
+        if (ref == null || ref.isBlank()) return null;
+        String[] p = ref.split(";");
+        if (p.length < 4) return null;
+        World w = Bukkit.getWorld(p[0].trim());
+        if (w == null) return null;
+        try {
+            return new Location(w, Double.parseDouble(p[1].trim()),
+                    Double.parseDouble(p[2].trim()), Double.parseDouble(p[3].trim()));
+        } catch (NumberFormatException e) { return null; }
     }
 }

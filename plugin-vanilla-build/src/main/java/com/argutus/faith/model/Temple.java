@@ -15,6 +15,10 @@ public final class Temple {
     private UUID factionId, custodianFactionId;
     private String locRef, tier;
     private boolean holySite, contested;
+    /** R53 (§F13.9): a rededicated holy site of a KINDRED faith stays in the ORIGINAL faith's registry, marked OCCUPIED. */
+    private boolean occupied;
+    /** §F13.5: pilgrim arrivals recorded per temple (the traffic count in the /faith temple view). */
+    private int pilgrimTraffic;
 
     public Temple(UUID id, String religionId, UUID factionId, String locRef, String tier) {
         this.id = id; this.religionId = religionId; this.factionId = factionId;
@@ -26,6 +30,7 @@ public final class Temple {
         m.put("id", id.toString()); m.put("religion", religionId);
         m.put("faction", factionId.toString()); m.put("custodian", custodianFactionId.toString());
         m.put("loc", locRef); m.put("tier", tier); m.put("holy-site", holySite); m.put("contested", contested);
+        m.put("occupied", occupied); m.put("pilgrim-traffic", pilgrimTraffic);
         return m;
     }
 
@@ -37,6 +42,8 @@ public final class Temple {
         t.custodianFactionId = UUID.fromString(String.valueOf(m.getOrDefault("custodian", String.valueOf(m.get("faction")))));
         t.holySite = Boolean.TRUE.equals(m.get("holy-site"));
         t.contested = Boolean.TRUE.equals(m.get("contested"));
+        t.occupied = Boolean.TRUE.equals(m.get("occupied"));
+        t.pilgrimTraffic = m.get("pilgrim-traffic") instanceof Number n ? n.intValue() : 0;
         return t;
     }
 
@@ -47,4 +54,6 @@ public final class Temple {
     public String locRef() { return locRef; } public String tier() { return tier; }
     public boolean holySite() { return holySite; } public void setHolySite(boolean v) { holySite = v; }
     public boolean contested() { return contested; } public void setContested(boolean v) { contested = v; }
+    public boolean occupied() { return occupied; } public void setOccupied(boolean v) { occupied = v; }
+    public int pilgrimTraffic() { return pilgrimTraffic; } public void addPilgrimTraffic(int n) { pilgrimTraffic += n; }
 }

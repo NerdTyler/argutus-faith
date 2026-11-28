@@ -29,6 +29,15 @@ public final class FaithStore {
         m.put("events", y.getStringList("events"));
         m.put("releases", y.getStringList("releases"));
         m.put("remnants", y.getStringList("remnants"));
+        m.put("cure-prestige", y.getStringList("cure-prestige"));
+        m.put("cure-prestige-last", y.getStringList("cure-prestige-last"));
+        m.put("player-faith", y.getStringList("player-faith"));
+        m.put("pilgrims", y.getMapList("pilgrims"));
+        m.put("theater", y.getStringList("theater"));
+        m.put("pilgrimage-ledger", y.getStringList("pilgrimage-ledger"));
+        m.put("citizen-policy", y.getStringList("citizen-policy"));
+        m.put("relic-temples", y.getStringList("relic-temples"));
+        m.put("citizen-completions", y.getStringList("citizen-completions"));
         m.put("last-daily", y.getString("last-daily", ""));
         m.put("heresy-seq", y.getInt("heresy-seq", 0));
         // getMapList returns Map<?,?> views; FaithData.fromMap expects Map<String,Object> leaves,
@@ -48,6 +57,15 @@ public final class FaithStore {
         y.set("events", m.get("events"));
         y.set("releases", m.get("releases"));
         y.set("remnants", m.get("remnants"));
+        y.set("cure-prestige", m.get("cure-prestige"));
+        y.set("cure-prestige-last", m.get("cure-prestige-last"));
+        y.set("player-faith", m.get("player-faith"));
+        y.set("pilgrims", m.get("pilgrims"));
+        y.set("theater", m.get("theater"));
+        y.set("pilgrimage-ledger", m.get("pilgrimage-ledger"));
+        y.set("citizen-policy", m.get("citizen-policy"));
+        y.set("relic-temples", m.get("relic-temples"));
+        y.set("citizen-completions", m.get("citizen-completions"));
         y.set("last-daily", d.lastDailyDate);
         y.set("heresy-seq", d.heresySeq);
         file.getParentFile().mkdirs();

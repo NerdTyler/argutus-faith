@@ -1,14 +1,14 @@
 name: ArgutusFaith
-version: 1.0.0-hybrid1
+version: 1.2.0-hybrid1
 main: com.argutus.faith.ArgutusFaith
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
 description: ArgutusFaith - an addon for ArgutusFactions. Religions, state faiths, temples, holy sites and religious casus belli. Optional addon - ArgutusFactions runs unchanged without it.
-softdepend: [ArgutusFactions, ArgutusNpcs, ArgutusCompanies, Vault]
+softdepend: [ArgutusFactions, ArgutusNpcs, ArgutusCompanies, Vault, ArgutusRaces, ArgutusArtifacts]
 commands:
   faith:
     description: ArgutusFaith hub - religions, settlement, temples, holy sites
-    usage: /faith [help|list|history|cbs|events|daily]
+    usage: /faith [help|list|history|cbs|events|daily|cure|join|leave|bless|pilgrimage]
     permission: argutusfaith.use
 permissions:
   argutusfaith.use:

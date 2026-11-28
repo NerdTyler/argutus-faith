@@ -1,4 +1,4 @@
-# ArgutusFaith 1.0.0 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
+# ArgutusFaith 1.2.0 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
 timezone: "America/Detroit"
 daily-reset-time: "04:00"        # drift/prophet/censure processed here, Detroit time (house watermark pattern)
 
@@ -36,6 +36,58 @@ prophet:
 hierarchy:
   censure-per-war-day: 5         # §F10 Theocracy censure accrual while at war with a violated tenet
   fascist-schism-daily-chance: 0.02
+
+cure:
+  temple-radius: 16              # the patient must be within this many blocks of a registered temple
+  fresh-days: 1                  # vampirism this young (or younger) can be cured at a SHRINE
+  established-days: 30           # up to this age a TEMPLE suffices; older needs a CATHEDRAL
+  cost:
+    shrine: 25                   # offering by required tier (paid by the patient; for citizens, by the officiant)
+    temple: 100
+    cathedral: 400
+  mission-multiplier: 0.5        # SUN-tenet (MISSION posture) faiths charge this fraction of the offering
+  cathedral-failure-chance: 0.25 # CATHEDRAL rites can fail: offering consumed, sunlight softens for a time
+  prestige-points: 5             # Theocracy temple: prestige earned per cure (pending pickup by the Crown plugin)
+  prestige-window-days: 30       # a patient earns cure prestige at most once per this window
+
+# Pilgrimage (§F13) — ALL values DESIGN DEFAULTS (none Tyler-locked; awaiting the balance audit).
+pilgrimage:
+  min-distance: 600              # §F13.3 minimum straight-line blocks, home temple -> destination (per leg on a circuit)
+  teleport-jump-blocks: 100      # §F13.3 single displacement beyond this with no transport cause voids the journey
+  strict-travel: true            # R50: strict = fast/mod travel VOIDS; false = warning only (§F13.3 config relaxation)
+  temple-radius: 16              # declare / rite / close must happen within this many blocks of the altar
+  cooldown-days: 30              # §F13.6 post-completion cooldown (the confirmation pilgrimage is exempt as a FIRST pilgrimage)
+  offering-citizen: 10           # §F13.5 citizen rite offering (purse rules; never refused for poverty)
+  offering-player-default: 25    # §F13.5 player rite offering suggestion (minimum 0 — the journey is the cost)
+  stay-days: 1                   # §F13.5 citizen stay at the destination before return transit
+  citizen-concurrent-cap: 3      # §F13.4 citizen pilgrims en route per faction
+  citizen-period-cap: 6          # §F13.4 citizen completions per faction per period
+  citizen-period-days: 30        # §F13.4 the period for the cap above
+  citizen-blocks-per-day: 500    # §F13.4 transit pace (route distance / pace = transit days; DESIGN DEFAULT — the spec prices duration by mode, this is the single-mode read)
+  certainty-susceptibility-mult: 0.5   # §F13.6 pilgrim's conversion susceptibility multiplier after completion
+  certainty-days: 90             # §F13.6 certainty duration
+  inspiration-days: 14           # §F13.6 returned-pilgrim drift-term window
+  inspiration-percent-per-day: 0.05    # §F13.6 returned-pilgrim drift magnitude (FaithMath config — between missionary 0.02 and temple 0.15)
+  ledger-window-days: 90         # §F13.6 once-per-person window for a Crown-counted completion
+  ledger-faction-cap: 10         # §F13.6 counted completions per faction per period (weighted)
+  ledger-period-days: 30         # §F13.6 the period for the cap above
+  kill-atrocity-mult: 2.0        # §F13.8 PILGRIM KILL: reparation/infamy multiplier on the §13.1 civilian-kill values
+  kill-persecution-points: 25    # §F13.8 persecution-ledger points fed per pilgrim kill (DESIGN DEFAULT — the spec names the feed, not the weight)
+  capture-grace-days: 3          # §F13.8 POW holding grace before daily grievance ticks (the prisoner system is Factions/NPCs-side; recorded here as the contract value)
+  similarity-tenet-overlap: 0.75 # R53/§F13.9 kindred test: tenet overlap of the SMALLER set at/above which faiths are similar
+  circuit-certainty-mult: 0.35   # §F13.14 grand circuit certainty susceptibility multiplier
+  circuit-certainty-days: 150    # §F13.14 grand circuit certainty duration
+  circuit-inspiration-mult: 1.5  # §F13.14 grand circuit returned-pilgrim drift-term magnitude multiplier
+  circuit-ledger-weight: 2       # §F13.14 grand circuit Crown ledger-event weight (inside §F13.6's caps)
+  confirmation-deadline-days: 30 # R49: days from the cure rite to complete the confirmation pilgrimage (tunable, NOT Tyler-locked)
+  relapse-stages: 4              # R49 as amended: staged-relapse ladder length (STIRRING -> THIRST -> SHADOW -> FULL RELAPSE)
+  relapse-stage-days: 7          # R49 as amended: days per relapse stage on the daily cycle
+
+# The BLESSING (Races SPEC, Door 3 addition — a Faith-owned temple rite on the cure rails).
+# Mirrors the Races-side names subrace.blessing-days / subrace.blessing-offering; FAITH's config owns the rite.
+blessing:
+  offering: 25                   # standard rite offering, paid INTO the temple economy (cure-rite rails)
+  days: 30                       # duration; renewable at any temple of a willing faith — renewal resets the clock
 
 # Seeded world religions (§F1) — created once, only when the registry is empty.
 seeded-religions:

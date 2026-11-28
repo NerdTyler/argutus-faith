@@ -69,6 +69,9 @@ public final class FaithHub implements Listener {
         i.setItem(19, item(Material.BEACON, "§eHoly Sites", "§7Founding temples + cathedrals, and who holds them"));
         i.setItem(21, item(Material.IRON_SWORD, "§eReligious Wars", "§7Read-only — declarations live in /f diplomacy"));
         i.setItem(23, item(Material.PAPER, "§eRecent Faith Events", "§7Foundings, switches, prophets, schisms"));
+        i.setItem(25, item(Material.SUNFLOWER, "§eCure Vampirism", "§7Perform the cure rite on a nearby vampire", "§7Stand at a temple of a willing faith"));
+        i.setItem(4, item(Material.MAP, "§ePilgrimage", "§7The road is the rite — destinations, your record,", "§7declare / rite / close (§F13)"));
+        i.setItem(6, item(Material.GOLDEN_APPLE, "§eBlessing", "§7The temple blessing that stops the sickness", "§7from taking root (Races SPEC, Door 3)"));
         p.openInventory(i);
     }
 
@@ -177,7 +180,9 @@ public final class FaithHub implements Listener {
             if (slot >= 53) break;
             i.setItem(slot++, item(Material.PAPER, "§e" + t.tier() + " of " + manager.religionName(t.religionId()),
                     "§7" + t.locRef(), "§7Custodian faction: " + t.custodianFactionId(),
-                    t.holySite() ? "§6HOLY SITE" : "§7—", t.contested() ? "§cCONTESTED" : "§7At peace"));
+                    t.holySite() ? "§6HOLY SITE" : "§7—", t.contested() ? "§cCONTESTED" : "§7At peace",
+                    t.occupied() ? "§7OCCUPIED (R53 — original faith's site)" : "§7—",
+                    "§7Pilgrim traffic: " + t.pilgrimTraffic() + " (§F13.5)"));
         }
         i.setItem(53, item(Material.ARROW, "§eBack"));
         p.openInventory(i);
@@ -221,6 +226,178 @@ public final class FaithHub implements Listener {
         p.openInventory(i);
     }
 
+    private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> cureSlots = new HashMap<>();
+
+    /** Cure rite panel (1.1.0): nearby vampire players + citizens; click an entry to perform the rite. */
+    public void openCure(Player p) {
+        viewOf.put(p.getUniqueId(), "CURE");
+        Inventory i = inv("Cure Vampirism", 54);
+        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
+        if (!manager.races().available() && !manager.npcs().available()) {
+            i.setItem(22, item(Material.BARRIER, "§cCure rite unavailable",
+                    "§7ArgutusRaces is not present — the rite is off."));
+        } else if (manager.nearestTempleTo(p.getLocation()) == null) {
+            i.setItem(22, item(Material.BARRIER, "§cNo temple near you",
+                    "§7Stand at a registered temple to perform the cure rite."));
+        } else {
+            List<FaithManager.CureCandidate> cands = manager.cureCandidates(p);
+            if (cands.isEmpty())
+                i.setItem(22, item(Material.PAPER, "§7No vampires near you",
+                        "§7Vampire players and citizens within 32 blocks appear here."));
+            int slot = 0;
+            for (FaithManager.CureCandidate c : cands) {
+                if (slot >= 45) break;
+                boolean isPlayer = "PLAYER".equals(c.kind());
+                i.setItem(slot, item(isPlayer ? Material.PLAYER_HEAD : Material.VILLAGER_SPAWN_EGG,
+                        "§e" + c.displayName(),
+                        "§7" + c.kind() + (c.race() == null || c.race().isEmpty() ? "" : " · race: " + c.race()),
+                        "§aClick: perform the cure rite (you officiate)"));
+                slots.put(slot, c);
+                slot++;
+            }
+        }
+        cureSlots.put(p.getUniqueId(), slots);
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ pilgrimage (§F13.11)
+
+    private final Map<UUID, Map<Integer, UUID>> pgSlots = new HashMap<>();
+    private final Map<UUID, Boolean> circuitMode = new HashMap<>();
+    private final Map<UUID, UUID> circuitFirst = new HashMap<>();
+
+    private static String templeLabel(com.argutus.faith.FaithManager m, Temple t) {
+        return t.tier() + " of " + m.religionName(t.religionId()) + (t.holySite() ? " §6(HOLY SITE)" : "")
+                + (m.hasRelic(t) ? " §d(RELIC)" : "") + (t.occupied() ? " §7(OCCUPIED — R53)" : "");
+    }
+
+    /** §F13.11 Pilgrimage page: record, destinations with live distances/eligibility, declare/rite/close, policy. */
+    public void openPilgrimage(Player p) {
+        viewOf.put(p.getUniqueId(), "PILGRIMAGE");
+        Inventory i = inv("Pilgrimage", 54);
+        String faith = manager.playerFaithOf(p.getUniqueId());
+        var st = manager.pilgrimState(com.argutus.faith.model.PilgrimState.playerKey(p.getUniqueId()));
+        List<String> lore = new ArrayList<>();
+        lore.add("§7Declared faith: " + (faith.isEmpty() ? "<none> — declare below or /faith join <id>" : manager.religionName(faith)));
+        if (st != null) {
+            lore.add("§7Completions: " + st.completions() + " (grand circuits: " + st.circuitCompletions() + ")");
+            if (!st.visited().isEmpty()) lore.add("§7Sites visited: " + st.visited().size());
+            if (st.certaintyUntil() > System.currentTimeMillis())
+                lore.add("§7Certainty until " + new java.util.Date(st.certaintyUntil()) + " (susceptibility ×" + st.certaintyMult() + ")");
+            if (st.blessingUntil() > System.currentTimeMillis())
+                lore.add("§aBlessed until " + new java.util.Date(st.blessingUntil()) + " — the sickness cannot take root");
+            if (st.active()) {
+                Temple d = manager.data().temples.get(st.currentDest());
+                lore.add("§eON THE ROAD → " + (d == null ? "?" : templeLabel(manager, d)));
+                lore.add("§7Status: " + st.status() + (st.confirmation() ? " · CONFIRMATION pilgrimage" : ""));
+            }
+        }
+        i.setItem(4, item(Material.WRITTEN_BOOK, "§eYour Pilgrim Record", lore.toArray(new String[0])));
+        if (st != null && "UNCONFIRMED".equals(st.cureState())) {
+            long deadline = st.cureAt() + manager.getPluginConfig().getLong("pilgrimage.confirmation-deadline-days", 30) * 86_400_000L;
+            i.setItem(13, item(Material.BELL, "§6§lTHE OPEN ROAD — CONFIRM YOUR CURE",
+                    "§7Cured at " + st.cureTempleName() + "; walk to a holy site of " + manager.religionName(st.cureFaith()),
+                    st.confirmationLapsed() ? "§cConfirmation LAPSED (you declared another faith first, §F13.7)"
+                            : "§7Deadline: " + new java.util.Date(deadline) + " — then the vampirism returns, in stages (R49)",
+                    st.relapseStage() > 0 ? "§cRELAPSE STAGE " + st.relapseStage() + " — the road still re-seals the cure" : "§7(Highlighted, un-nagged — §F13.7)"));
+        }
+        Map<Integer, UUID> slots = new HashMap<>();
+        if (!faith.isEmpty()) {
+            int slot = 18;
+            for (Temple t : manager.destinationsFor(faith)) {
+                if (slot >= 45) break;
+                Location tl = com.argutus.faith.hook.NpcsHook.parseLocRef(t.locRef());
+                String dist = tl == null || tl.getWorld() == null || !tl.getWorld().equals(p.getWorld())
+                        ? "§7distance unknown (other world)" : "§7" + (int) tl.distance(p.getLocation()) + " blocks from you";
+                boolean circuitOn = circuitMode.getOrDefault(p.getUniqueId(), false);
+                i.setItem(slot, item(t.holySite() ? Material.BEACON : Material.BRICKS, "§e" + templeLabel(manager, t),
+                        "§7" + t.locRef(), dist,
+                        circuitOn ? "§aClick: pick as a circuit stop" : "§aClick: DECLARE the pilgrimage (kneel at a home temple first)"));
+                slots.put(slot, t.id());
+                slot++;
+            }
+            if (slot == 18) i.setItem(22, item(Material.PAPER, "§7No destinations yet",
+                    "§7Your faith has no holy site or relic temple registered."));
+        }
+        pgSlots.put(p.getUniqueId(), slots);
+        boolean circuitOn = circuitMode.getOrDefault(p.getUniqueId(), false);
+        i.setItem(45, item(Material.BARRIER, "§cAbandon pilgrimage", "§7Free and unpunished (§F13.1)"));
+        i.setItem(47, item(Material.NETHER_STAR, "§ePerform the Rite", "§7At the destination altar — default offering "
+                + (long) manager.getPluginConfig().getDouble("pilgrimage.offering-player-default", 25), "§7(Exact offering: /faith pilgrimage rite <amount>)"));
+        i.setItem(49, item(Material.EMERALD, "§aClose the pilgrimage", "§7After the rite, at a home altar (R48)", "§7Entering home-faction land also closes it"));
+        i.setItem(50, item(circuitOn ? Material.ENDER_PEARL : Material.IRON_DOOR, "§eGrand Circuit: " + (circuitOn ? "ON" : "OFF"),
+                "§7One journey, TWO relic temples (§F13.14)", "§7Click to toggle; then pick two stops"));
+        var f = factionOf(p);
+        if (f != null) {
+            boolean leader = f.leader() != null && f.leader().equals(p.getUniqueId());
+            i.setItem(51, item(Material.PAPER, "§eCitizen pilgrimage policy: " + manager.citizenPolicy(f.id()),
+                    leader ? "§7Click to cycle OPEN → LEADER → CLOSED (§F13.10)" : "§7(Your faction leader sets this)"));
+        }
+        i.setItem(52, item(Material.BOOK, "§eDeclare / leave a faith", "§7Your §F6 affiliation — pilgrimage needs one"));
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    /** §F6 declaration page: click a faith to declare it; barrier leaves. */
+    public void openDeclare(Player p) {
+        viewOf.put(p.getUniqueId(), "DECLARE");
+        Inventory i = inv("Declare a Faith", 54);
+        int slot = 0;
+        for (Religion r : manager.religions()) {
+            if (slot >= 45 || r.isCult() || !r.active()) continue;
+            i.setItem(slot++, item(Material.BOOK, "§e" + r.name(), "§7id: " + r.id(),
+                    "§7Tenets: " + String.join(", ", r.tenets()), "§aClick: declare this faith (§F6)"));
+        }
+        i.setItem(49, item(Material.BARRIER, "§eLeave your faith", "§7Declare none"));
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> blessSlots = new HashMap<>();
+
+    /** Blessing panel (Races SPEC Door 3): nearby players + citizens; click to bless at this temple. */
+    public void openBless(Player p) {
+        viewOf.put(p.getUniqueId(), "BLESS");
+        Inventory i = inv("Blessing", 54);
+        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
+        if (manager.nearestTempleTo(p.getLocation()) == null) {
+            i.setItem(22, item(Material.BARRIER, "§cNo temple near you",
+                    "§7Stand at a registered temple to give the blessing."));
+        } else {
+            int slot = 0;
+            i.setItem(slot, item(Material.PLAYER_HEAD, "§e" + p.getName() + " (you)",
+                    "§7Offering: " + (long) manager.getPluginConfig().getDouble("blessing.offering", 25),
+                    "§7Duration: " + manager.getPluginConfig().getLong("blessing.days", 30) + " days",
+                    "§aClick: receive the blessing"));
+            slots.put(slot, new FaithManager.CureCandidate(p.getName(), "PLAYER", p.getUniqueId(), null, ""));
+            slot++;
+            for (Player other : p.getWorld().getPlayers()) {
+                if (slot >= 45) break;
+                if (other.equals(p) || other.getLocation().distance(p.getLocation()) > 32) continue;
+                i.setItem(slot, item(Material.PLAYER_HEAD, "§e" + other.getName(), "§aClick: bless (they pay the offering)"));
+                slots.put(slot, new FaithManager.CureCandidate(other.getName(), "PLAYER", other.getUniqueId(), null, ""));
+                slot++;
+            }
+            if (manager.npcs().available()) {
+                for (var c : manager.npcs().citizens()) {
+                    if (slot >= 45) break;
+                    if (!c.alive()) continue;
+                    Location cl = manager.npcs().citizenLocation(c.id());
+                    if (cl == null || cl.getWorld() == null || !cl.getWorld().equals(p.getWorld())
+                            || cl.distance(p.getLocation()) > 32) continue;
+                    String nm = c.name() == null || c.name().isEmpty() ? c.id().toString() : c.name();
+                    i.setItem(slot, item(Material.VILLAGER_SPAWN_EGG, "§e" + nm, "§7CITIZEN", "§aClick: bless (you pay — citizens hold no coin)"));
+                    slots.put(slot, new FaithManager.CureCandidate(nm, "CITIZEN", null, c.id(), ""));
+                    slot++;
+                }
+            }
+        }
+        blessSlots.put(p.getUniqueId(), slots);
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
     // ------------------------------------------------------------ chat name capture
 
     @EventHandler
@@ -260,6 +437,108 @@ public final class FaithHub implements Listener {
                 else if (slot == 19) openHolySites(p);
                 else if (slot == 21) openWars(p);
                 else if (slot == 23) openEvents(p);
+                else if (slot == 25) openCure(p);
+                else if (slot == 4) openPilgrimage(p);
+                else if (slot == 6) openBless(p);
+            }
+            case "PILGRIMAGE" -> {
+                if (slot == 45) {
+                    var st = manager.pilgrimState(com.argutus.faith.model.PilgrimState.playerKey(p.getUniqueId()));
+                    p.sendMessage("§e[Faith] " + (st == null ? "FAILED: no active pilgrimage."
+                            : manager.abandonPilgrimage(st.key(), "abandoned by the pilgrim (§F13.1)")));
+                    openPilgrimage(p);
+                } else if (slot == 47) {
+                    p.sendMessage("§e[Faith] " + manager.performRite(p, -1));
+                    openPilgrimage(p);
+                } else if (slot == 49) {
+                    // The kneel-at-home close-out requires a home altar (§F13.6/R48).
+                    String faith = manager.playerFaithOf(p.getUniqueId());
+                    if (manager.nearestTempleOfFaith(p.getLocation(), faith) == null) {
+                        p.sendMessage("§c[Faith] Kneel at a temple of your faith to close the pilgrimage — or walk into your home faction's land (R48).");
+                    } else {
+                        p.sendMessage("§e[Faith] " + manager.closePilgrimage(p));
+                    }
+                    openPilgrimage(p);
+                } else if (slot == 50) {
+                    circuitMode.put(p.getUniqueId(), !circuitMode.getOrDefault(p.getUniqueId(), false));
+                    circuitFirst.remove(p.getUniqueId());
+                    openPilgrimage(p);
+                } else if (slot == 51) {
+                    var f = factionOf(p);
+                    if (f != null && f.leader() != null && f.leader().equals(p.getUniqueId())) {
+                        String cur = manager.citizenPolicy(f.id());
+                        String next = switch (cur) { case "OPEN" -> "LEADER"; case "LEADER" -> "CLOSED"; default -> "OPEN"; };
+                        manager.setCitizenPolicy(f.id(), next);
+                        p.sendMessage("§a[Faith] Citizen pilgrimage policy: " + next);
+                    }
+                    openPilgrimage(p);
+                } else if (slot == 52) {
+                    openDeclare(p);
+                } else {
+                    Map<Integer, UUID> slots = pgSlots.get(p.getUniqueId());
+                    UUID templeId = slots == null ? null : slots.get(slot);
+                    if (templeId == null) return;
+                    Temple dest = manager.data().temples.get(templeId);
+                    if (dest == null) return;
+                    if (circuitMode.getOrDefault(p.getUniqueId(), false)) {
+                        UUID first = circuitFirst.get(p.getUniqueId());
+                        if (first == null) {
+                            circuitFirst.put(p.getUniqueId(), templeId);
+                            p.sendMessage("§e[Faith] Circuit stop one: " + templeLabel(manager, dest) + " — now pick the second relic temple.");
+                            return;
+                        }
+                        Temple dest1 = manager.data().temples.get(first);
+                        circuitFirst.remove(p.getUniqueId());
+                        circuitMode.put(p.getUniqueId(), false);
+                        p.sendMessage("§e[Faith] " + manager.declarePilgrimage(p, dest1, dest));
+                    } else {
+                        p.sendMessage("§e[Faith] " + manager.declarePilgrimage(p, dest, null));
+                    }
+                    openPilgrimage(p);
+                }
+            }
+            case "DECLARE" -> {
+                if (slot == 49) {
+                    p.sendMessage("§e[Faith] " + manager.setPlayerFaith(p, ""));
+                    openHub(p);
+                    return;
+                }
+                Religion r = manager.religions().stream()
+                        .filter(x -> name.contains(x.name())).findFirst().orElse(null);
+                if (r != null) {
+                    p.sendMessage("§e[Faith] " + manager.setPlayerFaith(p, r.id()));
+                    openPilgrimage(p);
+                }
+            }
+            case "BLESS" -> {
+                Map<Integer, FaithManager.CureCandidate> slots = blessSlots.get(p.getUniqueId());
+                FaithManager.CureCandidate c = slots == null ? null : slots.get(slot);
+                if (c == null) return;
+                String result;
+                if ("PLAYER".equals(c.kind())) {
+                    Player target = Bukkit.getPlayer(c.playerId());
+                    result = target == null ? "FAILED: " + c.displayName() + " is no longer online."
+                            : manager.performBlessing(p, target);
+                } else {
+                    result = manager.performBlessingOnCitizen(p, c.citizenId());
+                }
+                p.sendMessage("§e[Faith] " + result);
+                openBless(p);
+            }
+            case "CURE" -> {
+                Map<Integer, FaithManager.CureCandidate> slots = cureSlots.get(p.getUniqueId());
+                FaithManager.CureCandidate c = slots == null ? null : slots.get(slot);
+                if (c == null) return;
+                String result;
+                if ("PLAYER".equals(c.kind())) {
+                    Player target = Bukkit.getPlayer(c.playerId());
+                    result = target == null ? "FAILED: " + c.displayName() + " is no longer online."
+                            : manager.performCure(p, target);
+                } else {
+                    result = manager.performCureOnCitizen(p, c.citizenId());
+                }
+                p.sendMessage("§e[Faith] " + result);
+                openCure(p);
             }
             case "DIRECTORY" -> {
                 Religion r = manager.religions().stream()
