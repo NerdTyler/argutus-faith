@@ -96,15 +96,31 @@ public final class FaithManager {
     // ------------------------------------------------------------ seeds + migration
 
     private void seedReligions() {
+        // MED-6d (audit 1.2.2): the doctrine flags must survive restarts.
+        // They are now PERSISTED on the Religion record (faith.yml,
+        // "marriage-plural") and re-derived from config for seeded
+        // religions on EVERY load \u2014 previously pluralDoctrines was
+        // filled only while seeding, which is skipped once religions
+        // exist, so a seeded `marriage: plural` faith silently reverted
+        // to monogamous after the first restart.
+        for (Map<?, ?> raw : cfg().getMapList("seeded-religions")) {
+            String id = raw.get("id") == null ? "" : String.valueOf(raw.get("id"));
+            if (id.isEmpty()) continue;
+            boolean plural = "plural".equalsIgnoreCase(String.valueOf(raw.get("marriage")));
+            pluralDoctrines.put(id, plural);
+            Religion existing = data.religions.get(id);
+            if (existing != null && "SEEDED".equals(existing.founderType())) existing.setMarriagePlural(plural);
+        }
+        for (Religion r : data.religions.values()) pluralDoctrines.putIfAbsent(r.id(), r.marriagePlural());
         if (!data.religions.isEmpty()) return;
         for (Map<?, ?> raw : cfg().getMapList("seeded-religions")) {
             String id = raw.get("id") == null ? "" : String.valueOf(raw.get("id"));
             if (id.isEmpty()) continue;
             List<String> tenets = new ArrayList<>();
             if (raw.get("tenets") instanceof List<?> l) for (Object o : l) tenets.add(String.valueOf(o).toUpperCase());
-            pluralDoctrines.put(id, "plural".equalsIgnoreCase(String.valueOf(raw.get("marriage"))));
             Religion r = new Religion(id, raw.get("name") == null ? id : String.valueOf(raw.get("name")), "SEEDED", "",
                     tenets, Boolean.TRUE.equals(raw.get("proselytizing")), System.currentTimeMillis());
+            r.setMarriagePlural(pluralDoctrines.getOrDefault(id, false));
             data.religions.put(id, r);
         }
         if (!data.religions.isEmpty()) plugin.getLogger().info("Seeded " + data.religions.size() + " world religions.");
@@ -249,6 +265,8 @@ public final class FaithManager {
     /** Marriage doctrine (Tyler 2026-11-27): plural where the faith's doctrine says so; default monogamous. */
     public boolean marriageDoctrinePlural(String religionId) {
         if (religionId == null) return false;
+        Religion r = data == null ? null : data.religions.get(religionId);
+        if (r != null && r.marriagePlural()) return true;
         Boolean b = pluralDoctrines.get(religionId);
         if (b != null) return b;
         return cfg().getBoolean("marriage-doctrines." + religionId, false);
@@ -1521,8 +1539,19 @@ public final class FaithManager {
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
         if (now.getHour() >= 4 && !today.equals(data.lastDailyDate)) {
-            data.lastDailyDate = today;
-            runDaily(today);
+            // MED-7 (audit 1.2.2): stamp the watermark ONLY after the
+            // daily body succeeds, and wrap the body \u2014 previously the
+            // stamp landed first with no try/catch, so an exception
+            // mid-cycle silently skipped the rest of the day, already
+            // marked done.
+            try {
+                runDaily(today);
+                data.lastDailyDate = today;
+                save();
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("ArgutusFaith daily processing for " + today
+                        + " failed (" + e.getMessage() + ") - day NOT marked done; will retry next tick.");
+            }
         }
     }
 

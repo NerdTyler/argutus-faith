@@ -3,8 +3,10 @@ package com.argutus.faith;
 import com.argutus.faith.command.FaithCommand;
 import com.argutus.faith.gui.FaithHub;
 import com.argutus.faith.hook.FactionsHook;
+import com.argutus.faith.hook.HookRetryDriver;
 import com.argutus.faith.hook.NpcsHook;
 import com.argutus.faith.hook.RacesHook;
+import com.argutus.faith.hook.RetryableHook;
 import com.argutus.faith.hook.VaultHook;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -12,11 +14,15 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * ArgutusFaith 1.2.1 — a FOURTH stack addon (FAITH-SPEC.md): religion
+ * ArgutusFaith 1.2.2 — a FOURTH stack addon (FAITH-SPEC.md): religion
  * for the Argutus world. Separate jar, softdepends on ArgutusFactions /
- * ArgutusNpcs / ArgutusCompanies / Vault and degrades gracefully:
- * no Factions -> faction systems off; no NPCs -> factions-only mode
- * (§F12), citizen-level effects no-op; no Vault -> player costs off.
+ * ArgutusNpcs / Vault / ArgutusRaces / ArgutusArtifacts and degrades
+ * gracefully: no Factions -> faction systems off; no NPCs ->
+ * factions-only mode (§F12), citizen-level effects no-op; no Vault ->
+ * player costs off; no Races -> cure rite off; no Artifacts -> relic
+ * facts from Faith's admin registry. (LOW-4, audit 1.2.2: an earlier
+ * javadoc also claimed an ArgutusCompanies softdepend/degradation that
+ * never existed in code — removed from plugin.yml and here.)
  *
  * PUBLIC API (consumed reflectively by ArgutusFactions and ArgutusNpcs —
  * signatures deliberately stay String/UUID/double/List<String>):
@@ -26,6 +32,14 @@ import java.util.UUID;
  * censurePressure, compositionBand, synergyFlags, pendingRemnants,
  * recentEvents, switchShockUntil, pendingCurePrestige,
  * consumeCurePrestige (1.1.0 cure rite — for the future Crown plugin).
+ *
+ * 1.2.2: audit sweep — VaultHook transient-never-cached (HIGH-2);
+ * bounded HookRetryDriver re-running the §F12 migration on late
+ * connect (MED-6a); ArtifactsHook dead retry branch fixed (MED-6b);
+ * RacesHook isEnabled guard (MED-6c); seeded marriage doctrines
+ * persisted (MED-6d); daily watermark stamped after success (MED-7);
+ * faith.yml atomic save (MED-8); dead Companies softdepend removed
+ * (LOW-4); hook census discipline applied to every hook (HIGH-1).
  *
  * 1.2.1: load-order hook fix (the ArgutusNpcs 1.3.3 pattern) — the
  * Factions and Npcs hooks no longer latch a not-yet-enabled peer as a
@@ -43,6 +57,7 @@ import java.util.UUID;
  */
 public final class ArgutusFaith extends JavaPlugin {
     private FaithManager manager;
+    private HookRetryDriver hookRetryDriver;
 
     @Override
     public void onEnable() {
@@ -70,6 +85,19 @@ public final class ArgutusFaith extends JavaPlugin {
         getServer().getScheduler().runTaskLater(this, () -> {
             if (factions.available()) manager.runMigration();
         }, 200L);
+        // MED-6a (audit 1.2.2): bounded retry driver \u2014 the 1.2.1 hooks
+        // recover lazily, but the \u00a7F12 migration's enable-time consumer
+        // had only the +200t re-check and the 04:00 daily. The driver
+        // (~15s interval, ~40 attempts, self-cancels when settled, stops
+        // on disable) guarantees the call, and its late-connect callback
+        // re-runs the migration check once hooks connect.
+        java.util.List<RetryableHook> retryHooks = java.util.List.of(
+                factions, npcs, vault, races, manager.artifacts());
+        hookRetryDriver = new HookRetryDriver(this, retryHooks,
+                getConfig().getLong("hooks.retry-interval-ticks", 300L),
+                getConfig().getInt("hooks.retry-max-attempts", 40),
+                hookName -> manager.runMigration());
+        hookRetryDriver.start(100L);
         FaithHub hub = new FaithHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
         getServer().getPluginManager().registerEvents(
@@ -91,7 +119,10 @@ public final class ArgutusFaith extends JavaPlugin {
     }
 
     @Override
-    public void onDisable() { if (manager != null) manager.disable(); }
+    public void onDisable() {
+        if (hookRetryDriver != null) hookRetryDriver.stop();
+        if (manager != null) manager.disable();
+    }
 
     /** House-pattern accessor for reflective consumers. */
     public FaithManager manager() { return manager; }

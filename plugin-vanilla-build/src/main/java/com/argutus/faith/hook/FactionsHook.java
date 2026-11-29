@@ -24,7 +24,7 @@ import java.util.logging.Logger;
  *   Faction: id(), name(), governmentId(), leader(), claims(), treasury(), ...
  *   TreasuryLedger: balance(), deposit(double), withdraw(double)
  */
-public final class FactionsHook {
+public final class FactionsHook implements RetryableHook {
 
     public record FactionInfo(UUID id, String name, String governmentId, String doctrineId,
                               UUID leader, double treasuryBalance, int claimCount,
@@ -44,6 +44,7 @@ public final class FactionsHook {
 
     private boolean absentWarned;
     private boolean notReadyWarned;
+    private boolean managerObtained;
 
     private boolean resolve() {
         if (resolved) return ok;
@@ -75,6 +76,7 @@ public final class FactionsHook {
                 return false;
             }
             manager = mgrObj;
+            managerObtained = true;
             Class<?> mgr = manager.getClass();
             factionOfMethod = mgr.getMethod("factionOf", UUID.class);
             byIdMethod = mgr.getMethod("byId", UUID.class);
@@ -97,6 +99,7 @@ public final class FactionsHook {
             logger.info("ArgutusFactions hooked - claims/government/treasury layer live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!managerObtained) return false; // raced the enable; transient (audit 1.2.2 census)
             // Genuine failure with a non-null manager in hand (real signature
             // problem) - this outcome IS cached.
             logger.warning("ArgutusFactions hook failed (" + e.getMessage() + ") - faction-dependent systems OFF.");
@@ -107,6 +110,11 @@ public final class FactionsHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusFactions"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private boolean resolveTreasury(Object faction) {
         if (tBalance != null) return true;

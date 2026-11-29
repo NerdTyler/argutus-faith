@@ -1,6 +1,10 @@
-# ArgutusFaith 1.2.1 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
+# ArgutusFaith 1.2.2 - a stack addon for ArgutusFactions. Every number from FAITH-SPEC.md lives here.
 timezone: "America/Detroit"
 daily-reset-time: "04:00"        # drift/prophet/censure processed here, Detroit time (house watermark pattern)
+
+hooks:
+  retry-interval-ticks: 300      # MED-6a hook retry driver: ~15s between attempts per pending hook
+  retry-max-attempts: 40         # ~10 minutes at the default interval, then the driver settles that hook
 
 founding:
   cost: 500                      # from the founder's Vault balance; WAIVED by the Theocracy privilege (§F9)

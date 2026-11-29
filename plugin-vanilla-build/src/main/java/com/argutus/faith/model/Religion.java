@@ -10,6 +10,7 @@ public final class Religion {
     private String id, name, founderType, founderId, parentId, state, holyText;
     private List<String> tenets;
     private boolean proselytizing;
+    private boolean marriagePlural;
     private long createdAt;
 
     public Religion(String id, String name, String founderType, String founderId,
@@ -25,6 +26,7 @@ public final class Religion {
         m.put("id", id); m.put("name", name); m.put("founder-type", founderType);
         m.put("founder-id", founderId); m.put("tenets", new ArrayList<>(tenets));
         m.put("proselytizing", proselytizing); m.put("created-at", createdAt);
+        m.put("marriage-plural", marriagePlural);
         m.put("parent-id", parentId); m.put("state", state); m.put("holy-text", holyText);
         return m;
     }
@@ -38,6 +40,7 @@ public final class Religion {
                 (List<String>) m.getOrDefault("tenets", List.of()),
                 Boolean.TRUE.equals(m.get("proselytizing")),
                 m.get("created-at") instanceof Number n ? n.longValue() : 0L);
+        r.marriagePlural = Boolean.TRUE.equals(m.get("marriage-plural"));
         r.parentId = String.valueOf(m.getOrDefault("parent-id", ""));
         r.state = String.valueOf(m.getOrDefault("state", "ACTIVE"));
         r.holyText = String.valueOf(m.getOrDefault("holy-text", ""));
@@ -51,6 +54,7 @@ public final class Religion {
     public String id() { return id; } public String name() { return name; }
     public String founderType() { return founderType; } public String founderId() { return founderId; }
     public List<String> tenets() { return tenets; } public boolean proselytizing() { return proselytizing; }
+    public boolean marriagePlural() { return marriagePlural; } public void setMarriagePlural(boolean v) { marriagePlural = v; }
     public long createdAt() { return createdAt; }
     public String parentId() { return parentId; } public void setParentId(String v) { parentId = v == null ? "" : v; }
     public String state() { return state; } public void setState(String v) { state = v; }

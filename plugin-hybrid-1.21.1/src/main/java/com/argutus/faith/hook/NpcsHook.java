@@ -28,7 +28,7 @@ import java.util.logging.Logger;
  * id()/kind()/role()/ownerType()/ownerId()/anchorRef()/state().
  * Any failure = hook unavailable, citizen-level effects no-op (§F12).
  */
-public final class NpcsHook {
+public final class NpcsHook implements RetryableHook {
 
     /**
      * Citizen census row. name/race/subrace/entityRef are OPTIONAL record
@@ -58,6 +58,7 @@ public final class NpcsHook {
 
     private boolean absentWarned;
     private boolean notReadyWarned;
+    private boolean managerObtained;
 
     private boolean resolve() {
         if (resolved) return ok;
@@ -94,6 +95,7 @@ public final class NpcsHook {
                 return false;
             }
             manager = mgrObj;
+            managerObtained = true;
             recordsMethod = manager.getClass().getMethod("records");
             Object probe = recordsMethod.invoke(manager);
             if (!(probe instanceof Collection<?> col)) {
@@ -125,6 +127,7 @@ public final class NpcsHook {
             logger.info("ArgutusNpcs hooked - citizen faith census live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!managerObtained) return false; // raced the enable; transient (audit 1.2.2 census)
             // Genuine failure with a non-null manager in hand (real signature
             // problem) - this outcome IS cached.
             logger.warning("ArgutusNpcs hook failed (" + e.getMessage() + ") - citizen-level effects OFF (factions-only mode).");
@@ -135,6 +138,11 @@ public final class NpcsHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusNpcs"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private static String str(Method m, Object rec) {
         if (m == null || rec == null) return "";

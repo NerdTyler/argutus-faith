@@ -1323,3 +1323,42 @@ pilgrimage completes (§F13.6).
    case it REMAINS an occupied holy site of the original
    faith. (The draft's flat yes is superseded by the
    conditional rule; the history is kept here deliberately.)
+
+## Changelog — 1.2.2 audit-fix sweep (2026-11-28)
+
+Both variants (1.2.2 / 1.2.2-hybrid1). No locked design numbers or Faith
+mechanics changed. Findings fixed from the 2026-11-28 codebase audit
+(`~/workspace/argutus-audit-2026-11-28.md`):
+
+- **HIGH-2** — `VaultHook` rewritten transient-never-cached: the economy
+  latches only on successful resolution; Vault present with no economy
+  provider registered yet (and Vault absent / not enabled) retries on
+  the next call instead of breaking every Vault-paid rite forever.
+- **MED-6a** — bounded `HookRetryDriver` added (mirrors NPCs 1.4.2:
+  `RetryableHook` + pure `HookRetryMath`, ~15s interval / 300 ticks,
+  ~40 attempts, stops on disable, self-cancels when settled), driving
+  Factions / Npcs / Vault / Races / Artifacts; its late-connect callback
+  re-runs the §F12 settlement migration check.
+- **MED-6b** — `ArtifactsHook` dead retry branch fixed: plugin absent /
+  not enabled no longer latches; the real manager is probed (accessor
+  present but returning null = transient retry); only a genuine
+  post-enable signature failure latches.
+- **MED-6c** — `RacesHook`: `isEnabled()` guard added; enable-race
+  exceptions are transient (no latch). Plugin-absent is likewise
+  transient now (HIGH-1 census).
+- **MED-6d** — seeded plural-marriage doctrines persist: the flag is
+  stored on the Religion record in faith.yml (`marriage-plural`) and
+  re-derived from config for seeded religions on every load, so a
+  seeded `marriage: plural` religion survives restarts.
+- **MED-7** — `FaithManager.minuteTick` stamps `lastDailyDate` only
+  after the daily body succeeds; the body is wrapped so an exception is
+  logged and the day is not marked done.
+- **MED-8** — faith.yml saves via temp file + atomic rename.
+- **LOW-4** — dead `ArgutusCompanies` softdepend removed from
+  plugin.yml (no Companies hook ever existed in Faith); the
+  ArgutusFaith javadoc claim corrected.
+- **HIGH-1 (Faith census)** — every remaining hook class censused
+  (Factions, Npcs, Races, Artifacts, Vault — the full hook package):
+  all implement `RetryableHook` under the same discipline; Factions /
+  Npcs catches now latch only with a manager in hand. FactionsHook and
+  NpcsHook's 1.2.1 fixes were not regressed.

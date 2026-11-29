@@ -19,10 +19,11 @@ import java.util.logging.Logger;
  * Optional methods (vampireSinceMillis / noteFailedCure) degrade
  * individually: no onset read = age unknown, no note = no softening.
  */
-public final class RacesHook {
+public final class RacesHook implements RetryableHook {
 
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object raceManager;
     private Method isVampireMethod, vampireSinceMethod, cureVampireMethod, noteFailedMethod;
     private Method restoreVampireMethod, setBlessingMethod;
@@ -34,8 +35,21 @@ public final class RacesHook {
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusRaces");
             if (plugin == null) {
-                resolved = true;
-                logger.info("ArgutusRaces not present - vampire CURE RITE is OFF (the rest of ArgutusFaith is unaffected).");
+                // Transient until proven absent (audit 1.2.2, HIGH-1 census):
+                // do NOT latch \u2014 a later call / the retry driver retries.
+                if (!absentWarned) {
+                    absentWarned = true;
+                    logger.info("ArgutusRaces not present (yet) - vampire CURE RITE is OFF until it appears (the rest of ArgutusFaith is unaffected).");
+                }
+                return false;
+            }
+            if (!plugin.isEnabled()) {
+                // MED-6c: still enabling \u2014 probing now can throw out of a
+                // half-built main class. TRANSIENT: never latch, never probe.
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusRaces present but not enabled yet - cure hook will retry.");
+                }
                 return false;
             }
             Object mgr = null;
@@ -75,6 +89,14 @@ public final class RacesHook {
             logger.info("ArgutusRaces hooked - vampire cure rite live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            // MED-6c: an exception while Races is still enabling is
+            // TRANSIENT (no latch); only a failure against an ENABLED
+            // Races with its manager in hand is a genuine failure.
+            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusRaces");
+            if (plugin == null || !plugin.isEnabled()) {
+                logger.fine("ArgutusRaces hook probe raced its enable (" + e.getMessage() + ") - retries on next use.");
+                return false;
+            }
             logger.warning("ArgutusRaces hook failed (" + e.getMessage() + ") - vampire CURE RITE is OFF.");
             resolved = true;
             ok = false;
@@ -83,6 +105,11 @@ public final class RacesHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusRaces"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     public boolean isVampire(UUID uuid) {
         if (!resolve() || uuid == null) return false;

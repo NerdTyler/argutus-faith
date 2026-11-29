@@ -4,6 +4,8 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,7 +71,17 @@ public final class FaithStore {
         y.set("last-daily", d.lastDailyDate);
         y.set("heresy-seq", d.heresySeq);
         file.getParentFile().mkdirs();
-        y.save(file);
+        // MED-8 (audit 1.2.2): temp file + atomic rename \u2014 never save
+        // directly onto the live faith.yml (a crash mid-save corrupted
+        // the plugin's only copy of its dataset).
+        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+        y.save(tmp);
+        try {
+            Files.move(tmp.toPath(), file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     static List<Map<String, Object>> unused() { return new ArrayList<>(); }
