@@ -278,6 +278,127 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 p.sendMessage("§c[Faith] No player or citizen named '" + targetName + "'.");
                 return true;
             }
+            case "bestow" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                // §F14.3 (1.2.12): accept/decline answer the SAME
+                // pending record the hub confirm view renders.
+                if (args.length >= 2 && args[1].equalsIgnoreCase("accept")) {
+                    p.sendMessage("§5[Faith] " + manager.acceptBestowal(p));
+                    return true;
+                }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("decline")) {
+                    p.sendMessage("§5[Faith] " + manager.declineBestowal(p));
+                    return true;
+                }
+                if (args.length < 2) {
+                    var cands = manager.bestowCandidates(p);
+                    if (cands.isEmpty()) { p.sendMessage("§7[Faith] No one near you to offer the gift (non-vampire players or citizens within 32 blocks)."); return true; }
+                    p.sendMessage("§5[Faith] Near you — /faith bestow <name>: a player is OFFERED the gift (they decide, unpunished); a citizen is bestowed under their own faith's law:");
+                    for (var c : cands)
+                        p.sendMessage("§7- " + c.displayName() + " (" + c.kind()
+                                + (c.race() == null || c.race().isEmpty() ? "" : ", " + c.race()) + ")"
+                                + " — offering " + fmt(manager.bestowalOffering())
+                                + ("PLAYER".equals(c.kind()) ? " (paid by the recipient, on acceptance)" : " (paid by you, the officiant)"));
+                    return true;
+                }
+                String targetName = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+                Player target = org.bukkit.Bukkit.getPlayerExact(targetName);
+                if (target != null) {
+                    p.sendMessage("§5[Faith] " + manager.offerBestowal(p, target));
+                    return true;
+                }
+                if (manager.npcs().available()) {
+                    for (var c : manager.npcs().citizens()) {
+                        if (c.name() != null && !c.name().isEmpty() && c.name().equalsIgnoreCase(targetName)) {
+                            // Quote first, confirm by repeat — the
+                            // cure leg's shape (1.2.10 NEW-2 discipline).
+                            FaithManager.BestowQuote q = manager.bestowQuoteCitizen(p, c.id());
+                            if (q.refusal() != null) {
+                                riteArmed.remove(p.getUniqueId());
+                                p.sendMessage("§c[Faith] " + q.refusal());
+                                return true;
+                            }
+                            String key = "bestow:citizen:" + c.id();
+                            if (riteConfirms(p, key)) {
+                                riteArmed.remove(p.getUniqueId());
+                                p.sendMessage("§5[Faith] " + manager.performBestowalOnCitizen(p, c.id()));
+                            } else {
+                                armRite(p, key);
+                                p.sendMessage("§5[Faith] Bestowing on " + c.name() + " at the temple of " + q.faithName()
+                                        + " costs " + fmt(q.amount())
+                                        + " — paid by you, the officiant (citizens hold no coin). Nothing is charged yet: repeat /faith bestow "
+                                        + targetName + " within 60 seconds to perform the rite.");
+                            }
+                            return true;
+                        }
+                    }
+                }
+                p.sendMessage("§c[Faith] No player or citizen named '" + targetName + "'.");
+                return true;
+            }
+            case "ward" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                // §F14.4 (1.2.12): the bless command's exact grammar
+                // + its quote-then-repeat discipline.
+                double offering = manager.getPluginConfig().getDouble("blessing.ward-offering", 25);
+                if (args.length < 2) {
+                    String key = "ward:player:" + p.getUniqueId();
+                    if (riteConfirms(p, key)) {
+                        riteArmed.remove(p.getUniqueId());
+                        p.sendMessage("§e[Faith] " + manager.performWard(p, p));
+                    } else {
+                        armRite(p, key);
+                        p.sendMessage("§e[Faith] Your ward costs an offering of " + fmt(offering)
+                                + " — paid by you. Nothing is charged yet: repeat /faith ward within 60 seconds to receive it at a temple.");
+                    }
+                    return true;
+                }
+                String targetName = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
+                Player target = org.bukkit.Bukkit.getPlayerExact(targetName);
+                if (target != null) {
+                    String key = "ward:player:" + target.getUniqueId();
+                    if (riteConfirms(p, key)) {
+                        riteArmed.remove(p.getUniqueId());
+                        p.sendMessage("§e[Faith] " + manager.performWard(p, target));
+                    } else {
+                        armRite(p, key);
+                        p.sendMessage("§e[Faith] Warding " + target.getName() + " costs an offering of " + fmt(offering)
+                                + " — paid by " + target.getName() + ", the recipient. Nothing is charged yet: repeat /faith ward "
+                                + targetName + " within 60 seconds to perform the rite.");
+                    }
+                    return true;
+                }
+                if (manager.npcs().available()) {
+                    for (var c : manager.npcs().citizens()) {
+                        if (c.name() != null && !c.name().isEmpty() && c.name().equalsIgnoreCase(targetName)) {
+                            String key = "ward:citizen:" + c.id();
+                            if (riteConfirms(p, key)) {
+                                riteArmed.remove(p.getUniqueId());
+                                p.sendMessage("§e[Faith] " + manager.performWardOnCitizen(p, c.id()));
+                            } else {
+                                armRite(p, key);
+                                p.sendMessage("§e[Faith] Warding " + c.name() + " costs an offering of " + fmt(offering)
+                                        + " — paid by you, the officiant (citizens hold no coin). Nothing is charged yet: repeat /faith ward "
+                                        + targetName + " within 60 seconds to perform the rite.");
+                            }
+                            return true;
+                        }
+                    }
+                }
+                p.sendMessage("§c[Faith] No player or citizen named '" + targetName + "'.");
+                return true;
+            }
+            case "founderstamp" -> {
+                // §F14.2 (1.2.12): the admin correction surface for
+                // the backfill's UNRESOLVED list (§F13.11 precedent:
+                // admin/RCON text surfaces).
+                if (!sender.hasPermission("argutusfaith.admin")) { sender.sendMessage("§cNo permission."); return true; }
+                if (args.length < 3 || !(args[2].equalsIgnoreCase("vampire") || args[2].equalsIgnoreCase("mortal"))) {
+                    sender.sendMessage("§cUsage: /faith founderstamp <religionId> <vampire|mortal>"); return true;
+                }
+                sender.sendMessage("§e[Faith] " + manager.setFounderStamp(args[1], args[2].equalsIgnoreCase("vampire")));
+                return true;
+            }
             case "pilgrimage" -> { return pilgrimage(sender, args); }
             case "help" -> { return help(sender); }
             case "list" -> {
@@ -356,14 +477,23 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 var temples = manager.temples();
                 if (temples.isEmpty()) { sender.sendMessage("§7[Faith] No temples registered yet."); return true; }
                 sender.sendMessage("§e[Faith] Temples (" + temples.size() + "):");
-                for (var t : temples)
+                for (var t : temples) {
+                    // §F14.5 (1.2.12): the holder resolves to name +
+                    // government (degrading to the UUID), and the
+                    // rite / blessing / ward / urging lines print
+                    // from the same manager.templeRiteLines the hub
+                    // Temples page carries.
                     sender.sendMessage("§7- " + t.tier() + " of " + manager.religionName(t.religionId())
                             + " at " + t.locRef()
-                            + " · held by " + t.factionId() + " · custodian " + t.custodianFactionId()
+                            + " · held by " + manager.factionLabel(t.factionId())
+                            + " · custodian " + manager.factionLabel(t.custodianFactionId())
                             + (t.holySite() ? " · §6HOLY SITE§7" : "")
                             + (t.contested() ? " · §cCONTESTED§7" : "")
                             + (t.occupied() ? " · OCCUPIED (R53)" : "")
                             + " · pilgrim traffic " + t.pilgrimTraffic());
+                    for (String line : manager.templeRiteLines(t))
+                        sender.sendMessage("§7    " + line);
+                }
                 return true;
             }
             case "daily" -> {
@@ -556,6 +686,9 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/faith cure [name]   cure vampirism at a temple (no name: list vampires near you, with prices; with a name: the first call quotes the offering, the repeat within 60s performs the rite)");
         sender.sendMessage("§7/faith join <id>  declare a personal faith (§F6) · /faith leave   declare none");
         sender.sendMessage("§7/faith bless [name]   the blessing rite at a temple (no name: bless yourself; the first call quotes the offering, the repeat within 60s performs the rite)");
+        sender.sendMessage("§7/faith bestow [name]   bestow vampirism at a vampire-founded temple (§F14; no name: list candidates near you; a player is OFFERED the gift — /faith bestow accept|decline answers it; a citizen: quote, repeat to perform)");
+        sender.sendMessage("§7/faith ward [name]   the Ward / Mantle of the Dead at a temple (§F14; the bless grammar — no name: ward yourself; quote, repeat to perform)");
+        sender.sendMessage("§7/faith founderstamp <religionId> <vampire|mortal>   admin: set a religion's §F14 founder stamp (settles the backfill's UNRESOLVED list)");
         sender.sendMessage("§7/faith pilgrimage ...   pilgrimage hub — destinations/declare/circuit/rite/close/abandon/record/send/policy (+ admin status/lapse/relic)");
         return true;
     }
@@ -620,8 +753,11 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
             // standard Companies 1.3.7 NEW-4 set).
             java.util.List<String> subs = new java.util.ArrayList<>(List.of(
                     "help", "list", "info", "temples", "history", "cbs", "events",
-                    "adopt", "none", "found", "cult", "temple", "cure", "join", "leave", "bless", "pilgrimage"));
-            if (sender.hasPermission("argutusfaith.admin")) subs.add(7, "daily");
+                    "adopt", "none", "found", "cult", "temple", "cure", "join", "leave", "bless", "bestow", "ward", "pilgrimage"));
+            if (sender.hasPermission("argutusfaith.admin")) {
+                subs.add(7, "daily");
+                subs.add("founderstamp"); // §F14.2: admin-gated at execution, so completion is too (FA-06 pattern)
+            }
             return subs;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("join"))
@@ -693,9 +829,16 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
             return siteIds(citizenFaithByName(sender, args[2]), args[3]);
         if (args.length == 5 && args[0].equalsIgnoreCase("pilgrimage") && args[1].equalsIgnoreCase("send"))
             return siteIds(citizenFaithByName(sender, args[2]), args[4]);
-        if (args.length == 2 && (args[0].equalsIgnoreCase("cure") || args[0].equalsIgnoreCase("bless"))) {
+        if (args.length == 2 && (args[0].equalsIgnoreCase("cure") || args[0].equalsIgnoreCase("bless")
+                || args[0].equalsIgnoreCase("bestow") || args[0].equalsIgnoreCase("ward"))) {
+            // §F14 (1.2.12): bestow's name completion mirrors cure's;
+            // ward's mirrors bless's — the same player + citizen set.
             String prefix = args[1].toLowerCase();
             java.util.List<String> names = new java.util.ArrayList<>();
+            if (args[0].equalsIgnoreCase("bestow")) {
+                if ("accept".startsWith(prefix)) names.add("accept");
+                if ("decline".startsWith(prefix)) names.add("decline");
+            }
             for (Player pl : org.bukkit.Bukkit.getOnlinePlayers())
                 if (pl.getName().toLowerCase().startsWith(prefix)) names.add(pl.getName());
             if (manager.npcs().available())
@@ -703,6 +846,12 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                     if (c.name() != null && !c.name().isEmpty() && c.name().toLowerCase().startsWith(prefix)) names.add(c.name());
             return names;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("founderstamp"))
+            return manager.religions().stream().map(Religion::id)
+                    .filter(id -> id.startsWith(args[1].toLowerCase())).toList();
+        if (args.length == 3 && args[0].equalsIgnoreCase("founderstamp"))
+            return List.of("vampire", "mortal").stream()
+                    .filter(s -> s.startsWith(args[2].toLowerCase())).toList();
         return List.of();
     }
 }

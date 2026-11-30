@@ -45,6 +45,11 @@ public final class PilgrimState {
     // Blessing (Races SPEC Door 3 — Faith-owned rite)
     private String blessingFaith = "";
     private long blessingUntil;
+    // The Ward / Mantle of the Dead (§F14.4 — one rite, two forms; the
+    // form is the GRANTING church's, stamped at grant time)
+    private String wardFaith = "";
+    private long wardUntil;
+    private String wardForm = "";        // "" | WARD | MANTLE
     // Citizen transit (§F13.4)
     private String citizenPhase = "";    // "" | OUTBOUND | STAY | RETURN
     private long citizenDepartDay;       // epoch day of departure
@@ -79,6 +84,7 @@ public final class PilgrimState {
         m.put("relapse-stage", relapseStage); m.put("relapse-told", relapseToldStage);
         m.put("confirmation-lapsed", confirmationLapsed);
         m.put("blessing-faith", blessingFaith); m.put("blessing-until", blessingUntil);
+        m.put("ward-faith", wardFaith); m.put("ward-until", wardUntil); m.put("ward-form", wardForm);
         m.put("citizen-phase", citizenPhase); m.put("citizen-depart-day", citizenDepartDay);
         m.put("citizen-out-days", citizenOutboundDays); m.put("citizen-return-days", citizenReturnDays);
         m.put("citizen-rite-done", citizenRiteDone);
@@ -109,6 +115,7 @@ public final class PilgrimState {
         s.relapseStage = (int) num(m.get("relapse-stage")); s.relapseToldStage = (int) num(m.get("relapse-told"));
         s.confirmationLapsed = bool(m.get("confirmation-lapsed"));
         s.blessingFaith = str(m.get("blessing-faith")); s.blessingUntil = num(m.get("blessing-until"));
+        s.wardFaith = str(m.get("ward-faith")); s.wardUntil = num(m.get("ward-until")); s.wardForm = str(m.get("ward-form"));
         s.citizenPhase = str(m.get("citizen-phase")); s.citizenDepartDay = num(m.get("citizen-depart-day"));
         s.citizenOutboundDays = (int) num(m.get("citizen-out-days"));
         s.citizenReturnDays = (int) num(m.get("citizen-return-days"));
@@ -160,6 +167,9 @@ public final class PilgrimState {
     public boolean confirmationLapsed() { return confirmationLapsed; } public void setConfirmationLapsed(boolean v) { confirmationLapsed = v; }
     public String blessingFaith() { return blessingFaith; } public void setBlessingFaith(String v) { blessingFaith = v == null ? "" : v; }
     public long blessingUntil() { return blessingUntil; } public void setBlessingUntil(long v) { blessingUntil = v; }
+    public String wardFaith() { return wardFaith; } public void setWardFaith(String v) { wardFaith = v == null ? "" : v; }
+    public long wardUntil() { return wardUntil; } public void setWardUntil(long v) { wardUntil = v; }
+    public String wardForm() { return wardForm; } public void setWardForm(String v) { wardForm = v == null ? "" : v; }
     public String citizenPhase() { return citizenPhase; } public void setCitizenPhase(String v) { citizenPhase = v == null ? "" : v; }
     public long citizenDepartDay() { return citizenDepartDay; } public void setCitizenDepartDay(long v) { citizenDepartDay = v; }
     public int citizenOutboundDays() { return citizenOutboundDays; } public void setCitizenOutboundDays(int v) { citizenOutboundDays = v; }

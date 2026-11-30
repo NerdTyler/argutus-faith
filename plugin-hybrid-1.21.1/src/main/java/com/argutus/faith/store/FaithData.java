@@ -48,6 +48,8 @@ public final class FaithData {
     public final Map<UUID, String> relicTemples = new LinkedHashMap<>();
     /** §F13.4 citizen period cap log — entries "factionUuid|epochMillis", one per citizen completion. */
     public final List<String> citizenCompletions = new ArrayList<>();
+    /** §F14.7 NPC officiation: per-priest sire pacing — citizenUuid -> epochMillis of the priest's last NPC bestowal. */
+    public final Map<UUID, Long> npcSireBestowalAt = new LinkedHashMap<>();
 
     public PilgrimState pilgrim(String key) { return pilgrims.get(key); }
 
@@ -124,6 +126,8 @@ public final class FaithData {
         List<String> rt = new ArrayList<>();
         relicTemples.forEach((k, v) -> rt.add(k + "|" + v)); m.put("relic-temples", rt);
         m.put("citizen-completions", new ArrayList<>(citizenCompletions));
+        List<String> nsb = new ArrayList<>();
+        npcSireBestowalAt.forEach((k, v) -> nsb.add(k + "|" + v)); m.put("npc-sire-bestowal-at", nsb);
         m.put("last-daily", lastDailyDate); m.put("heresy-seq", heresySeq);
         return m;
     }
@@ -172,6 +176,11 @@ public final class FaithData {
             String[] p = String.valueOf(o).split("\\|", 2); if (p.length == 2) d.relicTemples.put(UUID.fromString(p[0]), p[1]);
         }
         if (m.get("citizen-completions") instanceof List<?> l) for (Object o : l) d.citizenCompletions.add(String.valueOf(o));
+        if (m.get("npc-sire-bestowal-at") instanceof List<?> l) for (Object o : l) {
+            String[] p = String.valueOf(o).split("\\|", 2);
+            if (p.length == 2) try { d.npcSireBestowalAt.put(UUID.fromString(p[0]), Long.parseLong(p[1])); }
+            catch (IllegalArgumentException ignored) {}
+        }
         d.lastDailyDate = String.valueOf(m.getOrDefault("last-daily", ""));
         d.heresySeq = m.get("heresy-seq") instanceof Number n ? n.intValue() : 0;
         return d;

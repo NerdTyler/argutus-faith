@@ -1324,6 +1324,572 @@ pilgrimage completes (§F13.6).
    faith. (The draft's flat yes is superseded by the
    conditional rule; the history is kept here deliberately.)
 
+## F14. The Vampire Church — cure refusal, bestowal, the blessing slot, urging, and NPC officiation (Tyler, 2026-11-29; IMPLEMENTED in ArgutusFaith 1.2.12, 2026-11-30)
+
+Tyler's rulings of 2026-11-29, in his words across one evening:
+17:33 — vampire-created religions and vampire-led factions do not
+allow curing ("Imo no"); 17:38 — "allow vampire churches to
+instead bestow vampirism"; 18:09 — Q1 and Q2 confirmed, and "Anti
+vampirism blessing is removed under vampire law"; 18:10 — "and
+replaced with something undead related," with the ward ordered in
+the same breath ("give a blessing for people to not be affected by
+mobs (they dont attack) for a while"); 18:16 — "do it, with the
+churches urging conversion among its npcs"; 18:19 — "npcs are
+allowed if no players present." The design record is
+VAMPIRE-CHURCH-DESIGN.md in this repo; this chapter is the law as
+built. (The package was designed as 1.2.6 and renumbered through
+the trains — the 1.2.10 changelog reserved 1.2.11 for it, the
+1.2.11 code-quality pass took that number, and the package lands
+as **1.2.12**.)
+
+**The law, in one breath.** (1) A religion founded by a vampire
+never performs the cure — the founder's state is stamped at
+founding, permanently. (2) A faction led by a vampire does not
+allow curing in its churches while that leadership stands — a
+live gate that lifts the day a non-vampire leads. (3) A vampire
+church instead BESTOWS: the mirror rite, turning a willing
+recipient at the temple, the officiant standing as sire. (4)
+Vampirism stays reversible — only which churches perform the cure
+changes; the journey to a willing foreign church is the ordeal,
+now made real. (5) The anti-vampirism blessing is removed on the
+same rails and (6) the slot is not left empty: the ward stands in
+it, in its undead form where vampire law reaches. (7) A vampire
+church urges conversion among its faction's citizens on the
+shipped drift rails. (8) When no player stands at a temple, its
+NPC priests may work its citizen rites themselves.
+
+### F14.1 The cure gates — one availability read
+
+`VampireChurchMath.cureAvailability(posture, founderStamp,
+holderLeaderVampire)` composes a temple's cure standing, and
+EVERY surface reads it — both cure methods, both cure quotes, the
+directory, the hub panels. Nobody re-derives the gates.
+
+```
+enum RiteStanding { CURES, REFUSES_TENETS, REFUSES_FOUNDER,
+                    SUSPENDED_LEADER, BESTOWS }
+```
+
+- **Gate (a) — the religion.** A founder-stamped religion's
+  temples stand BESTOWS: the cure refuses with event
+  `CURE_REFUSED ... reason=FOUNDER_VAMPIRE` and the line *"<faith>
+  will not cure vampirism — it is a vampire's church, founded by
+  one of the blood. Its rite runs the other way."* A stamped faith
+  whose tenets are also UNDEATH/DEATH reports the FOUNDER reason —
+  the composition checks the stamp before posture, so the truer
+  reason always wins. (REFUSES_FOUNDER remains in the enum for
+  total coverage of the composition's shape; the manager's cure
+  path reaches a stamped faith as BESTOWS, since bestowal is what
+  that church offers instead.)
+- **Gate (b) — the holder, live.** The gate reads the faction
+  that HOLDS the temple — `custodianFactionId`, falling back to
+  `factionId`. If its current leader (`FactionsHook.byId().leader()`)
+  is a vampire, the cure refuses with `reason=LEADER_VAMPIRE` and
+  *"The churches of <faction> do not cure while <leader>'s kind
+  rules them."* Evaluated fresh at every rite — no cache, no
+  record; a leadership flip lifts it the moment it happens. If
+  Factions is unavailable or the faction has no leader, the gate
+  is open (vampire leadership cannot be proven). Rejected scopes,
+  on the record: the patient's faction (extraterritorial — it
+  would punish the flight to a foreign church the law exists to
+  preserve), the officiant's faction (the house's rules govern the
+  house's altar), and the religion's state faction wherever its
+  temples stand (that totality is gate (a)'s job; gate (b) is
+  political, and politics is territorial).
+- **Order of checks** inside both cure methods: temple →
+  officiant envelope → patient-is-vampire → tier → gate (a) →
+  gate (b) → tenet posture → priest → offering. A refused rite
+  never touches money.
+
+### F14.2 The founder stamp and the backfill ladder
+
+`Religion` carries `founder-vampire` (map codec). The key is
+written ONLY when a stamp exists: an ABSENT key is
+*not-yet-derived*, distinguishable from a carried FALSE, and no
+code path ever recomputes a carried stamp — the stamp is a
+founding fact, like `createdAt`. A founder cured the next day
+changes nothing; a founder turned the next day stamps nothing.
+
+**Stamped at founding**, inside `foundReligion(...)` (and
+`spawnHeresy`, the citizen-founding path), from the founder's
+CURRENT state: PLAYER → `RacesHook.isVampire(founderUuid)`; NPC
+with a citizen founderId → the citizen's vampire read. If the
+needed hook is unavailable at that moment the founding still
+succeeds and the field stays absent for derivation. SEEDED
+religions and the Cult of the State (`foundStateCult` builds its
+record directly, founderId blank) are NEVER stamped at founding —
+a cult has no founding person and is governed by the live leader
+gate instead.
+
+**Backfill.** On first load under 1.2.12, every record lacking
+the key is derived ONCE by this ladder (`VampireChurchMath.
+derivePlayerStamp` / `deriveCitizenStamp`, pure) and persisted.
+Derivation runs only when the hook a rung needs is available; if
+Races is absent at that boot the record stays un-derived (DEFER)
+until a later boot — never guessed false out of a missing hook.
+
+1. No founder person (SEEDED, or blank founderId) → **false**.
+2. Founder currently a vampire, turned on or before the founding
+   (`vampireSinceMillis <= createdAt`) → **true, proven.**
+3. Founder currently a vampire, turned after the founding →
+   **false, proven** — subject to rung 4, because a founder who
+   was a vampire at founding, was cured, and was re-turned after
+   presents identically (the re-turn shadow).
+4. History check: the founder has vampire history
+   (`RacesHook.hasVampireHistory`, additive) and their lineage
+   turning time (`lineageTurningMillis`, additive, 0 = nothing
+   datable) predates `createdAt` → **true** — a cured founder is
+   proven by the lineage even though the subrace is gone. A
+   no-history read on a rung-3 presentation proves rung 3 (no
+   shadow exists) → false.
+5. Unknowable (history with no datable turning before the
+   founding, or the history seam unavailable) → **stamp FALSE and
+   list UNRESOLVED**: boot log line plus the Faith event
+   `FOUNDER_STAMP_UNRESOLVED faith=<id> founder=<id>`. The
+   fallback falls toward false on purpose: the stamp is permanent
+   and one-directional, and the law does not brand on suspicion.
+
+Citizen-founded records derive from the citizen's CURRENT
+subrace read only (citizens keep no vampireSince and no
+lineage): vampire now → true; otherwise unknowable → the rung-5
+fallback. A citizen founder whose record no longer exists is
+likewise rung-5.
+
+**Admin surface.** `/faith founderstamp <religionId>
+<vampire|mortal>` (argutusfaith.admin, text leg — the §F13.11
+precedent) sets the stamp by ruling and logs `FOUNDER_STAMP_SET`.
+
+**Expected live derivation.** On the live servers the ladder's
+headline case is Tyler's own religion (vanilla): founded
+2026-11-29 by Tyler, who was turned 2026-11-27 — rung 2 derives
+it **TRUE, proven**, with no admin touch needed.
+
+### F14.3 Bestowal — the mirror rite
+
+**Where.** Temples of founder-stamped religions ONLY — keyed off
+the church's religion, never its rulers (Tyler Q1, CONFIRMED): a
+non-vampire church in a vampire-led faction bestows nothing, and
+its priests may travel to the faction's vampire church like
+anyone. Tenet posture does not gate bestowal; the stamp governs.
+
+**Tier and price.** Fixed at TEMPLE (the citizens'-cure precedent
+for the no-onset case; a lesser temple refuses). The offering
+prices on the cure table's MISSION row from the rite's own config
+block — `bestowal.cost: 100` × `bestowal.mission-multiplier: 0.5`
+= **50** — paid by the recipient (players) or the officiant
+(citizens), deposited into the temple faction's treasury through
+the shipped `depositOffering` rail.
+
+**Officiant = sire.** On top of the cure envelope (temple near
+recipient, officiant at a temple, `priestPresent`), the officiant
+must themselves be a vampire (`isVampire`). A mortal priest of a
+vampire faith can witness but cannot bestow — there is no blood
+to give. Through the Races seam the officiant pays the sire's
+standing costs as Races defines them (hunger cost, sire cooldown
+— Q4, confirmed by silence): a church bestows at the pace of its
+priests' blood, not its offering box.
+
+**Player flow — consent, end to end.** Faith-side pending offer,
+Races-side grant, replicating Door 2's four consent elements
+while the grant flows through Races' ONE grant door (the Door 4
+instant-rite precedent; Door 2's field machinery is deliberately
+not routed through — its 20-minute turning period would strand
+the rite's money and records across two plugins). Pre-checks, in
+order: Races hook + bestowal seam available → temple envelope →
+religion stamped → priest present → officiant is a vampire →
+recipient not already a vampire → recipient has a base race
+(additive `hasRace` read; seam absent = skip the pre-check, the
+seam decides) → recipient has NO OPEN CURE STATE → recipient not
+blessed → quote. The manager records a **pending bestowal**
+(recipient → officiant, temple, faith, amount, 60-second expiry —
+the TurningOffer shape) and prompts the recipient two ways over
+the ONE record: a hub confirm view (Accept / Decline, lore
+carrying the Door 2 disclosure in substance, including the
+signature-slot sentence — *"Becoming a vampire replaces your
+<base race> skill with Summon Thrall for as long as you carry the
+subrace"*) and the text answer `/faith bestow accept|decline`.
+**Decline / expiry:** the record dies; nothing is charged,
+nothing is recorded against the recipient — refusal is never
+punished. A decline logs `BESTOWAL_DECLINED faith=<id>
+decliner=<name>` for the log only. **Accept:** the recipient's
+Vault is charged FIRST (failure = the rite fails before any
+grant), then the seam `bestowVampire(recipient, officiant)` runs
+— seam false → FULL refund; seam true → the offering deposits to
+the temple treasury and `BESTOWAL faith=<id> recipient=<name>
+sire=<officiant> temple=TEMPLE offering=<n>` is logged.
+
+**A bestowed vampire owes nothing.** No CURED-UNCONFIRMED state,
+no confirmation pilgrimage, no deadline, no relapse — those exist
+because a cure is provisional; a bestowal is a turning, and
+turnings have never owed a road home. The one gate the machinery
+forces: bestowal REFUSES a recipient with an **open cure state**
+— CURED-UNCONFIRMED, which is also the state every relapse stage
+lives under (`VampireChurchMath.openCureState`). Granting a fresh
+subrace underneath a provisional cure would corrupt the relapse
+record. A CURED-CONFIRMED person has no open state and may be
+bestowed like anyone else.
+
+**Citizen flow.** `performBestowalOnCitizen` mirrors
+`performCureOnCitizen` part for part (TEMPLE tier, officiant
+pays, unlocated citizen stands at the officiant's temple, the
+shared aliveness gate), with willingness inverted along the
+cure's own axis (`VampireChurchMath.citizenBestowalWillingness`):
+own faith IS the bestowing faith, or REFUSE-class posture
+(UNDEATH/DEATH — the faith embraces the condition) → **accepts**;
+MISSION posture (SUN) → **refuses** (*"<name> refuses the gift —
+their faith exists to cure this, not to bestow it."*);
+STANDARD/faithless → brought willingly. A **blessed** citizen
+refuses — the blessing bars it, as for players. The street-turning
+disposition roll is NOT imported: a temple rite is a presented,
+officiated act. The write is `setCitizenSubrace(id, "VAMPIRE")`;
+false → refund. On success the citizen takes the **full drift
+step — 100 points toward the bestowing faith** at the rite (the
+cure splits its step because the cure is provisional; a bestowal
+has no second delivery point). Event `BESTOWAL_CITIZEN ...
+paid-by=officiant`.
+
+**Players get NO drift** from a bestowal — players declare their
+own faith (§F6); the result line tells the recipient they may
+`/faith join`. **No prestige** attaches to bestowal on either
+path: the Theocracy cure bonus prices curing, and no ruling
+extends any Crown input to bestowal.
+
+**The seam (additive, Races side).** `RaceManager.bestowVampire
+(recipient, sire)` refuses when the recipient already carries the
+subrace, has no base race, has a turning in progress, or is
+blessed (Races' own FaithHook read, fail-closed), and when the
+sire cannot pay the hunger cost; otherwise it pays the sire cost,
+stamps the sire cooldown, and grants through the one door as
+`grantSubrace(recipient, VAMPIRE, BESTOWAL, sire)` with the
+`bestowed` lineage marker — progeny counts, Annals and the
+SubraceGrantedEvent follow from the one door. Faith resolves it
+in its own try/catch like `restoreVampire`: an older Races
+without the seam = **bestowal OFF with a console note; the cure
+gates and everything else are unaffected.**
+
+### F14.4 The blessing slot under vampire law — the ward and the Mantle
+
+**The blessing removed.** The anti-vampirism blessing is removed
+on the cure's SAME availability rails — a second pure composition
+beside §F14.1's (`VampireChurchMath.blessingAvailability`):
+
+```
+enum BlessingStanding { BLESSES, REFUSES_TENETS,
+                        REMOVED_FOUNDER, SUSPENDED_LEADER }
+```
+
+A founder-stamped religion NEVER offers the blessing (REMOVED_
+FOUNDER — the same stamp, the same permanence); a vampire-led
+holder SUSPENDS it while that leadership stands (read live at
+every rite; it returns the day a non-vampire leads). Check order
+inside both blessing methods mirrors the cure's: envelope →
+founder gate → leader gate → tenet posture → priest → offering.
+Refusals are `BLESSING_REFUSED ... reason=FOUNDER_VAMPIRE` /
+`reason=LEADER_VAMPIRE` with *"<faith> does not bless against the
+sickness — it is a vampire's church, founded by one of the blood.
+Its blessing runs the other way."* / *"The churches of <faction>
+do not bless against the sickness while <leader>'s kind rules
+them."* Everywhere else the blessing is byte-for-byte as shipped
+(flat `blessing.offering` 25, 30 days, renewal resets the clock).
+**Blessings already granted are NOT revoked** — removal governs
+the rite, not grants already given.
+
+**ONE rite, two forms — the settlement, as implemented.** The
+ward Tyler ordered and the undead replacement he ordered are ONE
+rite with two forms, not two rites:
+
+- **The Ward** — the form every church gives: for a while, the
+  hostile world does not trouble the blessed.
+- **The Mantle of the Dead** — the same rite as a vampire church
+  speaks it. Where vampire law removes the blessing, the Mantle
+  is what the slot offers instead.
+
+One rite because the slot is one slot (one posture read, one
+panel family, one directory line) and the mechanic is one
+mechanic — hostile-target suppression is the whole of both, and
+an undead-only narrowing would make the vampire church's blessing
+strictly weaker than a village priest's, the mirror inverted.
+What differs is the name, the words, and which churches speak
+which — not the protection. **The form follows the church, never
+the recipient**: it is a pure function of the granting temple's
+standing at grant time (founder-stamped faith OR vampire-led
+holder → Mantle; otherwise Ward — including at REFUSE-posture
+faiths not under vampire law) and is STAMPED on the record
+(`ward-form`), so a later leadership flip changes the NEXT grant
+only and never rewrites a spoken one.
+
+**The rite.** `performWard` / `performWardOnCitizen` under the
+existing `blessing:` config block: `blessing.ward-offering: 25`
+(the blessing's price posture, its own row), `blessing.ward-
+minutes: 30` (real minutes — a full 20-minute day-night cycle and
+a margin; the ward is the night's rite, renewed, not a state
+lived in). Envelope = the blessing's verbatim (temple near
+recipient via `cure.temple-radius`, officiant at a temple,
+`priestPresent`, religion known). **No tenet-posture refusal and
+no vampire-law gate apply to the ward itself** — the posture
+table's REFUSE row refuses to bless *against the sickness*, and
+the ward is against nothing. Recipient pays (players) / officiant
+pays (citizens); the citizen path mirrors the blessing's
+(aliveness gate, unlocated stands at the officiant's temple, NO
+willingness invented — the blessing's citizen treatment has none,
+and the ward inherits exactly that). State lives in `PilgrimState`
+(`ward-faith` / `ward-until` / `ward-form`) with pure helpers in
+`PilgrimageMath` (`wardUntil` / `wardActive`); deliberately NO
+Races mirror — nothing in Races consumes the ward. Re-warding
+REFRESHES from now, never stacks; the later grant's form and
+faith replace the earlier record's. Events: `WARD faith=<id>
+recipient=<name> form=<WARD|MANTLE> until=<n>` / `WARD_CITIZEN`.
+
+**The effect — the hunt stops, not the hit.** A `WardEvents`
+listener (registered beside `PilgrimageEvents`) on
+`EntityTargetLivingEntityEvent`: when the targeting entity is a
+hostile mob (`instanceof Enemy`) and the target is a warded
+player, or a warded citizen's embodiment (matched via the census
+`entityRef` → `citizenIdByEntity` — a blank entityRef is
+unmatched, not an error), the event is cancelled and the target
+cleared. The decision is a pure predicate
+(`VampireChurchMath.targetSuppressed`): ACQUISITION reasons are
+suppressed; retaliation reasons (`TARGET_ATTACKED_ENTITY`,
+`TARGET_ATTACKED_NEARBY_ENTITY`) are NEVER suppressed — a mob you
+struck may fight you, ward or no, and the ward itself is not
+stripped. At grant, a sweep clears the target of every hostile
+within 32 blocks already locked onto the recipient (citizens:
+centered on the citizen's entity, when embodied). No damage event
+is touched: a swing in flight, a hissing creeper, fire and area
+harm land as they land. Neutral mobs target only through
+provocation, so the retaliation rule is their whole story.
+Summoned/commanded creatures follow their masters' law,
+unchanged.
+
+**Interactions.** The ward is NOT removed under vampire law (it
+opposes nothing). Ward and blessing are independent timers,
+neither implying the other. A vampire CAN be warded — the rite is
+race-blind. The ward neither bars turning nor is barred by an
+open cure state.
+
+**Surfaces.** The Bless panel carries the blessing section (its
+header naming the local temple's standing when not BLESSES) and a
+Ward section over the same enumeration — its own page off the
+panel, since a 54-slot inventory cannot hold two paged candidate
+sections at once; its header carries the form and why (stamped
+faith / vampire-led holder / plain), and each row names the form
+this temple speaks ("Ward — 30 minutes" / "Mantle of the Dead —
+30 minutes"). Text: `/faith ward [name]` with the bless command's
+exact grammar and its quote-then-repeat discipline. The status
+surfaces that print the blessing print the ward beside it, from
+the shared `RecordFormat.pilgrimRecordLines`: *"Warded until
+<date> — the hostile world lets you pass"* / *"Under the Mantle
+of the Dead until <date>"*.
+
+### F14.5 The directory
+
+Both legs read the one availability family; no surface re-derives
+any of it.
+
+- **Per religion** (GUI Directory lore; `/faith list` — both from
+  the shared `RecordFormat.directoryLines`): `Rites: cures
+  vampirism` / `Rites: does not cure (tenets)` / `Rites: BESTOWS
+  vampirism — a vampire's church; never cures`; plus `Blessing:
+  blesses against the sickness` / `Blessing: removed — a vampire's
+  church` (and `Blessing: does not bless (tenets)` for REFUSE-
+  posture faiths — the line never claims a blessing the faith
+  refuses). The leader suspension is per-temple, NOT per-religion,
+  and never appears here.
+- **Per temple** (GUI Temples page; `/faith temples` — both from
+  `manager.templeRiteLines`): the rite advertisement from standing
+  (`cures vampirism` / `bestows vampirism` / `cures suspended —
+  <faction> is vampire-led` / `does not cure (tenets)`), the
+  blessing line (`blesses against the sickness` / `blessing
+  removed — vampire church` / `blessing suspended — <faction> is
+  vampire-led` / `does not bless (tenets)`), the ward line
+  (`speaks the Ward` / `speaks the Mantle of the Dead`), the
+  urging line where it applies (§F14.6) — PLUS the holding
+  faction's name and government, resolved through the Factions
+  hook and degrading to the raw UUID when unavailable (the text
+  leg printed raw UUIDs before 1.2.12; fixed here).
+- **Hub panels:** the Cure panel header names the local temple's
+  standing when it is not CURES; the Bestow panel exists wherever
+  the hub opens and states the local temple's standing — why
+  bestowal is possible here, or why it is not. The hub root gains
+  **Bestow Vampirism** beside Cure/Blessing.
+
+### F14.6 Urging — a vampire church preaches
+
+A vampire church is not a passive altar: its priests proselytize
+the citizens around it, on the shipped drift rails and no others
+— no new system, store, or driver.
+
+- **Trigger.** Inside `driftDaily`'s temple branch ONLY: when the
+  citizen's drift target faith is founder-stamped AND `active()`,
+  the temple rate is REPLACED by `drift.urging-percent-per-day:
+  0.5` before composing — `step = FaithCoreMath.dailyDrift(urging
+  ? urgingRate : templeRate, priest, 0)`. The predicate is pure
+  (`VampireChurchMath.urgingApplies`). Against the shipped scale:
+  ordinary temple presence ≈ 1 point/week; urging ≈ 3.5/week — a
+  faithless citizen converts in ~200 days unpriested, ~100 with a
+  priest of the faith in the faction (the shipped ×2 priest term
+  is the urging church's engine). The rite stays the fast road.
+- **Scope is exactly the shipped drift population**: the living
+  citizens of the faction the temple is registered to
+  (`Temple.factionId` — custodian divergence inherited from the
+  shipped rail, NOT re-keyed). Citizens of other factions in the
+  same town are not reached.
+- **A temple of a non-vampire religion in a vampire-led faction
+  does NOT urge** — not toward vampirism (drift has no such
+  target) and not at the urging rate toward its own faith (the
+  rate is the vampire faith's project; suspension is the leader
+  gate's whole reach). Q1's logic, applied consistently.
+- **No stacking**: one citizen, one drift target, one progress
+  record — the rate is selected once per citizen-target, never
+  summed per temple. The `proselytizing` flag is NOT consulted
+  (it gates the missionary fallback; urging is temple ministry).
+  **A leadership flip does NOT stop urging** — urging is
+  religion-keyed; the mortal leader who inherits a vampire temple
+  has political remedies, not a drift switch.
+- **The consent bound.** Urging moves hearts; it never overrides
+  consent. `driftDaily` never reads blessing state: a blessed
+  citizen drifts and converts on the same schedule (the blessing
+  wards the blood, not the mind), and the rite still refuses them
+  until the blessing lapses. A MISSION-faith adherent drifts at
+  the full rate and refuses at the rite while the faith is held;
+  the day drift crosses 100, `citizenFaith` flips and the SAME
+  willingness evaluation — reading current faith, as it always
+  has — returns own-faith acceptance. Convert-then-willing is the
+  shipped evaluation standing still while urging moves the
+  citizen past it.
+- **Readout.** `urgingReadout(Temple)` returns null unless the
+  temple's faith is founder-stamped; else pure counts
+  (`VampireChurchMath.urgingCounts`) over the temple faction's
+  living citizens: adherents / drifting (progress target = the
+  faith, points > 0, not adherent) / total. Both temple legs
+  print: *"The priests urge conversion — <a> of <t> citizens
+  adhere, <d> drifting toward the faith."* No daily logging;
+  conversions fire the shipped CONVERSION event. No NPCs-side
+  surface — every input lives in Faith's store.
+
+### F14.7 NPC officiation — the priests work the rites
+
+Tyler's amendment: *"npcs are allowed if no players present."*
+A new daily step, `npcOfficiationDaily(now)`, runs in `runDaily`
+AFTER `citizenConfirmationDaily` and BEFORE
+`citizenPilgrimageDaily` — after `driftDaily`, so a citizen whose
+urging crosses 100 this morning IS a bestowal candidate this
+pass (same-pass conversion, ruled YES; willingness reads current
+faith, and no tenure day exists in the willingness law to
+invent).
+
+- **Scope: citizens only; bestowal + cure IN; blessing + ward
+  OUT.** The blessing has no demand signal — nobody's state asks
+  for it, and an invented target rule would flatten a deliberate
+  act into weather. The ward is a 30-minute traveler's rite; a
+  daily pass's grant lapses before it can protect anyone.
+  Players are served by players, as today.
+- **Standing binds NPC hands identically**, from the same pure
+  reads (`VampireChurchMath.npcMode`): a BESTOWS temple works
+  bestowals and never cures; a CURES temple works cures;
+  REFUSES_TENETS / REFUSES_FOUNDER / SUSPENDED_LEADER temples
+  work nothing. A mortal temple in a vampire-led faction stands
+  idle under both gates; a suspended church resumes the pass
+  after leadership flips to a mortal.
+- **Presence — at the temple.** Any player online, in the
+  temple's world, within `npc-officiation.presence-radius`
+  (default 48 — three times the rite radius; at the radius counts
+  as present) of the temple anchor at the moment the pass
+  processes that temple → the temple stands down, nothing logged.
+  Any player counts — presence means someone is there who could
+  serve. The predicate is pure
+  (`VampireChurchMath.anyPlayerPresent`) over per-player
+  (same-world, distance) samples, evaluated per temple in
+  registry order; a player arriving mid-pass stands down only
+  temples not yet processed, and rites already worked stand.
+- **Officiant.** The first eligible PRIEST citizen in census
+  order: of the temple's faith, owned by the temple's faction,
+  living, at the temple (within `cure.temple-radius`, or
+  unlocated — the shipped convention), NOT on pilgrimage
+  (`PilgrimState.active()` for the citizen key), NOT injured.
+  Bestowal additionally requires the priest to be turned
+  (`CitizenInfo.vampire()`) and off his sire cooldown. Injury is
+  one additive optional read on `NpcsHook.CitizenInfo`
+  (`injured()`, NPCs §66): **if the NPCs build does not expose
+  it, NPC officiation is OFF entirely, with a console note** —
+  Faith will not guess at a priest's fitness. (Presence is a
+  state, officiating is an act: `priestPresent` has never read
+  injury and still doesn't — an injured priest's presence still
+  qualifies a PLAYER's rite.) Recipient injury is NOT a gate.
+- **Candidates.** The temple faction's living citizens
+  (`Temple.factionId`), at the temple (located within the rite
+  radius, or unlocated), census order. Bestowal: §F14.3
+  willingness + not blessed + no open cure state + not already a
+  vampire — the same `citizenBestowalBar` the player surface
+  reads. Cure: a vampire citizen whose own faith does not refuse
+  the cure (the shipped rule), at a temple of TEMPLE tier or
+  better. **One rite per citizen per pass** — a citizen eligible
+  at two temples of one faction is worked once, at the first
+  temple in registry order.
+- **Payment: the temple treasury pays, and the money is SPENT.**
+  The offering is withdrawn from the temple faction's treasury
+  (`FactionsHook.treasuryWithdraw(temple.factionId(), amount)`)
+  at the rite's own shipped price (cure: `CureMath.cost` at the
+  citizen TEMPLE tier with the temple faith's posture multiplier;
+  bestowal: 50) and is NOT re-deposited — withdraw-and-redeposit
+  would net to zero, and a gate that nets to zero is no gate.
+  Balance < offering, or Factions unavailable → the rite is
+  skipped: no debt, no partial, no event. (If the subrace WRITE
+  itself fails after a successful withdrawal, the treasury is
+  made whole — that is a refund of an unperformed rite, not a
+  re-deposit of a performed one.) Theocracy cure prestige accrues
+  identically for NPC-worked cures — it keys on the temple's
+  faction and the patient, never the officiant.
+- **Sire pacing** (the citizen-side analogue of Door 2's hunger +
+  cooldown, which are player machinery with no citizen fields):
+  per-priest cooldown `npc-officiation.sire-cooldown-days: 7`
+  (the stamp map `npc-sire-bestowal-at` on FaithData, keyed by
+  citizen id; day 6 no, day 7 yes — `VampireChurchMath.
+  sireCooldownElapsed`); per-temple daily caps
+  `npc-officiation.bestowal-daily-cap: 1` and
+  `npc-officiation.cure-daily-cap: 3`. A priest who bestows in a
+  pass is on cooldown from that instant, so one priest works at
+  most one bestowal per pass regardless of the cap; the cap then
+  rotates the work among priests across the week.
+- **Events.** The shipped family, naming the officiant:
+  `BESTOWAL_CITIZEN` / `CURE_CITIZEN` with `officiant=<priest
+  name> (NPC priest)` and `paid-by=temple-treasury` (player-path
+  events keep their existing `paid-by=officiant` fields unmoved).
+  Skipped candidates log NOTHING — the pass is not an asking, and
+  §F14.3's refusal lines are player-surface text with no one to
+  say them to. The event log is the both-legs surface (text
+  `/faith events` + the hub's Recent Events page read the one
+  store); there is no stand-down surface and no rites counter on
+  the urging readout, by design.
+- **The player path is unmoved.** The citizen bestowal gate
+  (`citizenBestowalBar`) is shared by the player surface, its
+  quote, and the pass; the cure's willingness read is the shipped
+  one. The differences between the paths are exactly three: who
+  pays (treasury vs the officiant's purse), how presence is
+  satisfied (the priest himself vs `priestPresent` for a player),
+  and where the result goes (the event log vs a returned line).
+  No player-visible refusal, price, or message moved — the
+  existing suites hold the build to that.
+
+### F14.8 Hooks — additive only
+
+No signature anywhere changes. `RacesHook` gains, each in its own
+try/catch like `restoreVampire`: `hasVampireHistory` (absence →
+rung 4 falls to the rung-5 fallback), `lineageTurningMillis`
+(absence → no datable turning), `hasRace` (absence → skip the
+bestowal pre-check, the seam decides), `bestowVampire` (absence →
+bestowal OFF with a console note, everything else unaffected),
+and `raceDisplayName` (absence → the consent disclosure speaks of
+"your base race" generically). `NpcsHook.CitizenInfo` gains the
+optional `injured` read (absence → NPC officiation off, §F14.7).
+The leader gate needs nothing new: `FactionsHook.byId().leader()`
+and `RacesHook.isVampire` already exist. Races-side, the package's
+other half (GrantSource.BESTOWAL, the `bestowed` lineage marker,
+the seam itself) is specified from VAMPIRE-CHURCH-DESIGN.md §7/§9
+and lands in the Races build; Faith without it degrades exactly
+as above, and either deploy order is safe.
+
+
 ## Changelog — 1.2.2 audit-fix sweep (2026-11-28)
 
 Both variants (1.2.2 / 1.2.2-hybrid1). No locked design numbers or Faith
@@ -1955,3 +2521,196 @@ manager paths changed here are Bukkit-bound, and their
 equivalence rests on the shared-rule construction above and
 the benchmark's identical checksums). Trees byte-identical
 except the plugin.yml version line.
+
+## Changelog — 1.2.12 the Vampire Church (2026-11-30)
+
+Both variants (1.2.12 / 1.2.12-hybrid1). Tyler's rulings of
+2026-11-29 (17:33–18:19 EST) and his order "Finish it all": the
+§F14 package, designed in VAMPIRE-CHURCH-DESIGN.md, built exactly
+as designed. **Renumbering, on the record:** the package was
+designed as Faith 1.2.6; the 1.2.10 changelog reserved 1.2.11
+for it, the 1.2.11 code-quality pass took that number instead,
+and the package therefore lands as **1.2.12**. §F14 — reserved
+and unwritten through every train since — is now written in
+full (cure gates, bestowal, founder backfill, the blessing-slot
+subsection "The blessing slot under vampire law — the ward and
+the Mantle", the urging subsection, the NPC-officiation
+subsection).
+
+- **The founder stamp (§F14.2).** `Religion` gains
+  `founder-vampire` — written only when stamped, so ABSENT
+  (not-yet-derived) is distinguishable from FALSE in the codec.
+  Stamped inside `foundReligion` (and `spawnHeresy`) from the
+  founder's current state; SEEDED religions and the Cult of the
+  State are never stamped at founding. One-time backfill on
+  first load derives every un-stamped record by the five-rung
+  ladder (pure in `VampireChurchMath`): no founder person →
+  false; turned on/before founding → true; turned after → false,
+  subject to the rung-4 lineage check that resolves the re-turn
+  shadow; unknowable → stamp FALSE + `FOUNDER_STAMP_UNRESOLVED`
+  in the boot log and the event log. A missing hook DEFERS —
+  never a guessed false. `/faith founderstamp <id>
+  <vampire|mortal>` (admin) settles the record by ruling.
+  Expected live result: Tyler's own faith (turned 2026-11-27,
+  founded 2026-11-29) derives TRUE at rung 2.
+- **The cure gates (§F14.1).** ONE availability composition
+  (`CureMath.availability`'s home is `VampireChurchMath.
+  cureAvailability`) returning {CURES, REFUSES_TENETS,
+  REFUSES_FOUNDER, SUSPENDED_LEADER, BESTOWS}; both cure
+  methods, both quotes, the directory and the hub panels read
+  it. Gate (a): a stamped faith's cure refuses
+  `reason=FOUNDER_VAMPIRE` (a stamped REFUSE faith reports the
+  founder reason). Gate (b): the temple HOLDER (custodian,
+  fallback factionId) currently vampire-led refuses
+  `reason=LEADER_VAMPIRE`, read fresh at every rite. Check
+  order: temple → officiant envelope → patient-is-vampire →
+  tier → gate (a) → gate (b) → posture → priest → offering; a
+  refused rite never touches money.
+- **Bestowal (§F14.3).** Offered ONLY at temples of
+  founder-stamped religions (religion-keyed; Q1 confirmed).
+  Tier fixed TEMPLE; price on the cure table's MISSION row via
+  the new `bestowal:` config block (100 × 0.5 = 50). The
+  officiant must be a vampire, standing as sire. Player flow:
+  Faith-side pending bestowal (60s, TurningOffer shape) answered
+  by a hub confirm view AND `/faith bestow accept|decline` over
+  the one record — the confirm lore carries the Door 2
+  disclosure including the signature-slot sentence; decline /
+  expiry charge nothing and record nothing against the
+  recipient (`BESTOWAL_DECLINED` logged); accept charges the
+  recipient first, then the Races seam — seam false → full
+  refund, seam true → treasury deposit + `BESTOWAL`. Pre-checks
+  refuse an open cure state (CURED-UNCONFIRMED / relapse) and a
+  blessed recipient; a bestowed vampire owes NO confirmation or
+  relapse. Citizen flow mirrors the citizen cure (officiant
+  pays, TEMPLE tier) with willingness on the cure's own axis
+  mirrored (own faith is the bestowing faith or REFUSE-class →
+  accepts; MISSION → refuses; blessed → refuses), the write via
+  `setCitizenSubrace`, and the FULL 100-point drift step at the
+  rite. Players get no drift; no prestige attaches.
+- **The blessing slot (§F14.4).** A second availability
+  composition {BLESSES, REFUSES_TENETS, REMOVED_FOUNDER,
+  SUSPENDED_LEADER} on the same rails: stamped faiths never
+  bless; vampire-led holders suspend; refusals are
+  `BLESSING_REFUSED ... reason=FOUNDER_VAMPIRE|LEADER_VAMPIRE`.
+  Granted blessings are never revoked. The slot is filled by
+  **one rite, two forms**: the Ward everywhere, the **Mantle of
+  the Dead** where vampire law removes the blessing — the form a
+  pure function of the granting temple's standing at grant time,
+  stamped on the record (`ward-faith`/`ward-until`/`ward-form`
+  on `PilgrimState`; `PilgrimageMath.wardUntil/wardActive`).
+  `blessing.ward-offering: 25`, `blessing.ward-minutes: 30`;
+  the blessing's envelope verbatim; NO posture refusal and NO
+  vampire-law gate on the ward itself. `WardEvents` suppresses
+  hostile ACQUISITION targeting of the warded (players and
+  embodied citizens alike) — retaliation is never suppressed,
+  no damage event is touched, and a grant-time sweep clears
+  hostiles already locked on within 32 blocks. Re-warding
+  refreshes, never stacks. A vampire can be warded.
+- **The directory (§F14.5).** Per religion (shared
+  `RecordFormat.directoryLines`, both legs): the rites line +
+  the blessing line. Per temple (`manager.templeRiteLines`,
+  both legs): rite advertisement, blessing line, ward line,
+  urging line — plus the holding faction's name + government
+  resolved through the Factions hook, degrading to the UUID
+  (the text leg's raw-UUID print is fixed). The Cure panel
+  header names the local temple's standing when not CURES; the
+  Bless panel header names its blessing standing; the Bestow
+  panel states why bestowal is or is not possible at the local
+  temple. Hub root gains **Bestow Vampirism** beside
+  Cure/Blessing.
+- **Urging (§F14.6).** Inside `driftDaily`'s temple branch
+  only: a founder-stamped, ACTIVE drift target REPLACES the
+  temple rate with `drift.urging-percent-per-day: 0.5`
+  (priest-doubled 1.0 by the shipped term) — selected once per
+  citizen-target, never stacked; population is exactly the
+  shipped drift population (the temple's registering faction;
+  custodian divergence inherited, not re-keyed); the
+  proselytizing flag is not consulted; a leadership flip does
+  not stop it; drift never reads blessing state.
+  `urgingReadout(Temple)` (null unless stamped) counts
+  adherents / drifting / total for both temple legs.
+- **NPC officiation (§F14.7).** New `runDaily` step after
+  `citizenConfirmationDaily`, before `citizenPilgrimageDaily`.
+  Citizens only; bestowal + cure IN, blessing + ward OUT. Per
+  temple in registry order: standing from the same pure reads;
+  presence = any player online in the temple's world within
+  `npc-officiation.presence-radius: 48` at that temple's turn
+  (pure predicate) → stand down, unlogged; officiant = first
+  eligible PRIEST citizen (faith, faction, living, at the
+  temple, not on pilgrimage, NOT INJURED; bestowal also needs
+  the blood + an elapsed sire cooldown); candidates = the
+  temple faction's citizens at the temple, census order, under
+  the shipped willingness axes; payment = the temple treasury,
+  withdrawn and SPENT (insufficient = skip, no debt, no event);
+  caps `bestowal-daily-cap: 1` / `cure-daily-cap: 3` per temple,
+  `sire-cooldown-days: 7` stamped on FaithData
+  (`npc-sire-bestowal-at`); one rite per citizen per pass;
+  same-pass conversions are candidates. Events carry
+  `officiant=<priest> (NPC priest)` + `paid-by=temple-treasury`;
+  Theocracy cure prestige accrues identically. If the NPCs
+  build does not expose the injury read, officiation is OFF
+  with a console note.
+- **Hooks (additive only).** `RacesHook`: `hasVampireHistory`,
+  `lineageTurningMillis`, `hasRace`, `bestowVampire`,
+  `raceDisplayName` — each in its own try/catch, each degrading
+  alone (no seam → bestowal OFF with a console note; the rest
+  of §F14 unaffected). `NpcsHook.CitizenInfo`: optional
+  `injured`. No signature anywhere changed. The Races-side half
+  (GrantSource.BESTOWAL, the `bestowed` lineage marker, the
+  seam) ships in the Races build; either deploy order is safe.
+- **Config (new keys only — the rest frozen):** `bestowal:`
+  block; `blessing.ward-offering` + `blessing.ward-minutes`;
+  `drift.urging-percent-per-day`; `npc-officiation:` block.
+  plugin.yml usage gains bestow/ward/founderstamp.
+
+Tests: 135/135 both variants — the 102 shipped pins unmoved in
+count and behaviour (two `RecordFormatTest` directory pins were
+EXTENDED, not loosened: the directory field set lawfully grows
+by the §F14 rites + blessing lines, and the pins now assert the
+grown set) plus 33 new pins across `VampireChurchMathTest` and
+`VampireChurchModelTest`: every ladder rung incl. the re-turn
+shadow and the unknowable fallback; the stamp codec's
+absent/false/true; both availability matrices incl. leader-flip
+lift; the willingness mirror incl. convert-then-willing and the
+blessed bar; pending expiry; ward duration/boundary,
+refresh-not-stack, form selection, the suppression predicate,
+citizen entity matching; urging rates, scope counts and the
+no-stack shape; NPC presence boundaries, mode binding and the
+sire day-6/day-7 boundary. The manager paths (Bukkit-bound, as
+in every prior wave) rest on the shared pure compositions the
+pins hold. Trees byte-identical except the plugin.yml version
+line.
+
+**Audit fixes (Wave 1 audit, 2026-11-30; version stays
+1.2.12 — nothing had shipped).**
+
+- **LARGE-1 — the NPC pass now enforces bestowal's TEMPLE
+  tier.** The pass gated tier only for cures, so a
+  founder-stamped SHRINE with an eligible vampire priest and a
+  funded treasury auto-bestowed citizens daily — a rite no
+  player officiant could perform there (§F14.3 fixes the tier;
+  §F14.7 binds NPC hands identically). The tier comparison now
+  has ONE home, `CureMath.tierAtLeast`, read by the player
+  bestowal quote, the player bestowal perform and — through
+  the new pure mode/tier judgement
+  `VampireChurchMath.npcRiteTierOk` (BESTOW and CURE alike;
+  IDLE works nothing) — the NPC pass. New pins:
+  `CureMathTest.tierAtLeastMeetsOrExceeds`,
+  `VampireChurchMathTest.npcTierGateBindsBestowBelowTemple`,
+  `VampireChurchMathTest.npcTierGatePositivePathsStillWork`
+  (TEMPLE/CATHEDRAL positive paths unmoved).
+- **SMALL-2 — the grant-time ward sweep is a true 32-block
+  radius.** `wardSweep` filtered only by the ±32 box of its
+  candidate fetch, so hostiles up to ~55 blocks away on a
+  diagonal could have their target cleared, where §F14.4 says
+  "within 32 blocks". The box query stays as the candidate
+  fetch; each candidate is now filtered by its true distance
+  through the pure predicate
+  `VampireChurchMath.wardSweepInRange` (radius in
+  `VampireChurchMath.WARD_SWEEP_RADIUS`). New pin:
+  `VampireChurchMathTest.wardSweepRadiusIsTrueDistanceNotBox`
+  (at 32 swept; ~33.9 on a 24/24 diagonal and ~55.4 at the box
+  corner NOT swept).
+
+Tests: 139/139 both variants (135 shipped pins + 4 new).
+Trees byte-identical except the plugin.yml version line.

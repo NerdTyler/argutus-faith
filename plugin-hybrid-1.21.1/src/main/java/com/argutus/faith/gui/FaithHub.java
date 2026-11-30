@@ -107,6 +107,9 @@ public final class FaithHub implements Listener {
             case "CURE" -> openCure(p);
             case "CURE_CONFIRM" -> openCureConfirm(p);
             case "BLESS" -> openBless(p);
+            case "WARD" -> openWard(p);
+            case "BESTOW" -> openBestow(p);
+            case "BESTOW_CONFIRM" -> openBestowConfirm(p);
             case "PILGRIMAGE" -> openPilgrimage(p);
             case "WARS" -> openWars(p);
             case "WAR_CBS" -> openWarCbs(p);
@@ -134,6 +137,11 @@ public final class FaithHub implements Listener {
     }
 
     public void openHub(Player p) {
+        // §F14.3 (1.2.12): a standing bestowal offer is answered
+        // BEFORE the hub — the recipient's consent prompt is a hub
+        // confirm view over the manager's one pending record (the
+        // text /faith bestow accept|decline answers the same record).
+        if (manager.pendingBestowalFor(p.getUniqueId()) != null) { openBestowConfirm(p); return; }
         viewOf.put(p.getUniqueId(), "HUB");
         Inventory i = inv("Hub", 27);
         // GUI-flow S10 (1.2.7): one main block — the sibling temple
@@ -150,6 +158,7 @@ public final class FaithHub implements Listener {
         i.setItem(23, item(Material.PAPER, "§eRecent Faith Events", "§7Foundings, switches, prophets, schisms"));
         i.setItem(24, item(Material.GOLDEN_APPLE, "§eBlessing", "§7The temple blessing that stops the sickness", "§7from taking root (Races SPEC, Door 3)"));
         i.setItem(25, item(Material.SUNFLOWER, "§eCure Vampirism", "§7Perform the cure rite on a nearby vampire", "§7Stand at a temple of a willing faith"));
+        i.setItem(26, item(Material.REDSTONE, "§5Bestow Vampirism", "§7The vampire church's mirror rite — turn a", "§7willing recipient at a vampire-founded temple (§F14)"));
         p.openInventory(i);
     }
 
@@ -451,14 +460,25 @@ public final class FaithHub implements Listener {
         // FA-02 (1.2.6): each row names the HOLDER faction beside
         // the custodian — the field set /faith temples prints.
         for (Temple t : pageSlice(allTemples, p, "TEMPLES", 24)) {
+            // §F14.5 (1.2.12): the holder resolves to name +
+            // government through the Factions hook (degrading to
+            // the UUID), and the row carries the temple's rite /
+            // blessing / ward lines + urging readout — the same
+            // manager.templeRiteLines the /faith temples leg prints.
+            List<String> lore = new ArrayList<>();
+            lore.add("§7" + t.locRef());
+            lore.add("§7Held by faction: " + manager.factionLabel(t.factionId()));
+            lore.add("§7Custodian faction: " + manager.factionLabel(t.custodianFactionId()));
+            lore.add(t.holySite() ? "§6HOLY SITE" : "§7—");
+            lore.add(t.contested() ? "§cCONTESTED" : "§7At peace");
+            lore.add(t.occupied() ? "§7OCCUPIED (R53 — original faith's site)" : "§7—");
+            lore.add("§7Pilgrim traffic: " + t.pilgrimTraffic() + " (§F13.5)");
+            for (String line : manager.templeRiteLines(t))
+                lore.add((line.startsWith("The priests urge") ? "§5" : "§7") + line);
+            // GUI-flow S8 (1.2.7): the row says it is a record.
+            lore.add("§7(Record only — the tier buttons above register a temple here)");
             i.setItem(slot++, item(Material.PAPER, "§e" + t.tier() + " of " + manager.religionName(t.religionId()),
-                    "§7" + t.locRef(), "§7Held by faction: " + t.factionId(),
-                    "§7Custodian faction: " + t.custodianFactionId(),
-                    t.holySite() ? "§6HOLY SITE" : "§7—", t.contested() ? "§cCONTESTED" : "§7At peace",
-                    t.occupied() ? "§7OCCUPIED (R53 — original faith's site)" : "§7—",
-                    "§7Pilgrim traffic: " + t.pilgrimTraffic() + " (§F13.5)",
-                    // GUI-flow S8 (1.2.7): the row says it is a record.
-                    "§7(Record only — the tier buttons above register a temple here)"));
+                    lore.toArray(new String[0])));
         }
         pageButtons(i, p, "TEMPLES", allTemples.size(), 24, 51, 52);
         i.setItem(53, item(Material.ARROW, "§eBack"));
@@ -622,9 +642,20 @@ public final class FaithHub implements Listener {
                 slot++;
             }
             pageButtons(i, p, "CURE", cands.size(), 45, 45, 46);
-            if (manager.nearestTempleTo(p.getLocation()) == null)
+            Temple localTemple = manager.nearestTempleTo(p.getLocation());
+            if (localTemple == null)
                 i.setItem(49, item(Material.PAPER, "§7You stand at no temple",
                         "§7The rite is performed at a temple — the manager refuses elsewhere, on both legs."));
+            else if (manager.cureStanding(localTemple) != com.argutus.faith.logic.VampireChurchMath.RiteStanding.CURES) {
+                // §F14.5 (1.2.12): the panel header names the local
+                // temple's standing when it is not CURES — the
+                // refusal never first arrives at click time.
+                List<String> lore = new ArrayList<>();
+                for (String line : manager.templeRiteLines(localTemple)) lore.add("§7" + line);
+                i.setItem(49, item(Material.PAPER, "§eThis temple's standing — "
+                        + localTemple.tier() + " of " + manager.religionName(localTemple.religionId()),
+                        lore.toArray(new String[0])));
+            }
         }
         cureSlots.put(p.getUniqueId(), slots);
         i.setItem(53, item(Material.ARROW, "§eBack"));
@@ -803,18 +834,16 @@ public final class FaithHub implements Listener {
     }
 
     private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> blessSlots = new HashMap<>();
+    private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> wardSlots = new HashMap<>();
+    private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> bestowSlots = new HashMap<>();
 
-    /** Blessing panel (Races SPEC Door 3): nearby players + citizens; click to bless at this temple. */
-    public void openBless(Player p) {
-        viewOf.put(p.getUniqueId(), "BLESS");
-        Inventory i = inv("Blessing", 54);
-        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
-        // PARITY (1.2.3, audit V-11): the enumeration below is a
-        // PICKER, not an eligibility rule — the rite envelope
-        // (officiant AND recipient at a temple, priest present) is
-        // the manager's, identical on both legs. The pre-1.2.3 page
-        // refused to open at all unless a temple was near the
-        // officiant, a gate the text leg never had.
+    /**
+     * The blessing-family enumeration (the picker for BOTH the
+     * Bless panel and its Ward section, §F14.4): the officiant,
+     * nearby players, nearby living citizens. A PICKER, not an
+     * eligibility rule — the rite envelopes are the manager's.
+     */
+    private List<FaithManager.CureCandidate> blessCandidates(Player p) {
         List<FaithManager.CureCandidate> cands = new ArrayList<>();
         cands.add(new FaithManager.CureCandidate(p.getName(), "PLAYER", p.getUniqueId(), null, ""));
         for (Player other : p.getWorld().getPlayers()) {
@@ -831,6 +860,19 @@ public final class FaithHub implements Listener {
                 cands.add(new FaithManager.CureCandidate(nm, "CITIZEN", null, c.id(), ""));
             }
         }
+        return cands;
+    }
+
+    /** Blessing panel (Races SPEC Door 3): nearby players + citizens; click to bless at this temple. */
+    public void openBless(Player p) {
+        viewOf.put(p.getUniqueId(), "BLESS");
+        Inventory i = inv("Blessing", 54);
+        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
+        // PARITY (1.2.3, audit V-11): the enumeration is a PICKER,
+        // not an eligibility rule — the rite envelope (officiant
+        // AND recipient at a temple, priest present) is the
+        // manager's, identical on both legs.
+        List<FaithManager.CureCandidate> cands = blessCandidates(p);
         // GUI-flow S3 (1.2.7): the offering amount prints on EVERY
         // row type — the officiant committing someone else's money
         // (or their own, for a citizen) sees the same figure the
@@ -856,11 +898,176 @@ public final class FaithHub implements Listener {
             slot++;
         }
         pageButtons(i, p, "BLESS", cands.size(), 45, 45, 46);
-        if (manager.nearestTempleTo(p.getLocation()) == null)
+        Temple blessTemple = manager.nearestTempleTo(p.getLocation());
+        if (blessTemple == null)
             i.setItem(49, item(Material.PAPER, "§7You stand at no temple",
                     "§7The blessing is given at a temple — the manager refuses elsewhere, on both legs."));
+        else {
+            // §F14.4/§F14.5 (1.2.12): the header names the local
+            // temple's blessing standing when it is not BLESSES,
+            // and the ward form this temple speaks — one read.
+            List<String> lore = new ArrayList<>();
+            for (String line : manager.templeRiteLines(blessTemple)) lore.add("§7" + line);
+            i.setItem(49, item(Material.PAPER, "§eThis temple's standing — "
+                    + blessTemple.tier() + " of " + manager.religionName(blessTemple.religionId()),
+                    lore.toArray(new String[0])));
+        }
+        // §F14.4: the Ward section — the same enumeration, the
+        // temple's own form (Ward / Mantle of the Dead).
+        i.setItem(48, item(Material.SHIELD, "§eThe Ward — open the ward section",
+                "§7The blessing-family rite every church speaks:",
+                "§7for a while, the hostile world does not trouble you",
+                blessTemple == null ? "§7(Stand at a temple — its form is spoken there)"
+                        : "§7This temple speaks: " + (manager.wardFormAt(blessTemple)
+                                == com.argutus.faith.logic.VampireChurchMath.WardForm.MANTLE
+                                ? "the Mantle of the Dead" : "the Ward")));
         blessSlots.put(p.getUniqueId(), slots);
         i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    /**
+     * The Ward section (§F14.4): the Bless panel's enumeration under
+     * the ward's own rows — each row names the form THIS temple
+     * speaks and the span; the header carries the form and why
+     * (stamped faith / vampire-led holder / plain). Click performs
+     * the ward through the manager, both recipient kinds.
+     */
+    public void openWard(Player p) {
+        viewOf.put(p.getUniqueId(), "WARD");
+        Inventory i = inv("The Ward", 54);
+        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
+        Temple temple = manager.nearestTempleTo(p.getLocation());
+        long minutes = manager.getPluginConfig().getLong("blessing.ward-minutes", 30);
+        long offering = (long) manager.getPluginConfig().getDouble("blessing.ward-offering", 25);
+        boolean mantle = temple != null && manager.wardFormAt(temple)
+                == com.argutus.faith.logic.VampireChurchMath.WardForm.MANTLE;
+        String formName = mantle ? "Mantle of the Dead" : "Ward";
+        if (temple == null) {
+            i.setItem(4, item(Material.PAPER, "§7You stand at no temple",
+                    "§7The ward is spoken at a temple — the manager refuses elsewhere, on both legs."));
+        } else {
+            Religion rel = manager.religion(temple.religionId());
+            boolean stamped = rel != null && rel.founderStamped();
+            i.setItem(4, item(Material.PAPER, "§eThis temple speaks the " + formName,
+                    stamped ? "§7" + manager.religionName(temple.religionId()) + " is a vampire's church — where the blessing against the sickness is removed, the Mantle stands in its place"
+                            : mantle ? "§7The faction holding this temple is vampire-led — its churches speak the Mantle while that leadership stands"
+                            : "§7Every church may speak the Ward — for a while, the hostile world lets the blessed pass",
+                    "§7One rite, two forms, one mechanic (§F14.4) — it stops the hunt, not the hit"));
+        }
+        List<FaithManager.CureCandidate> cands = blessCandidates(p);
+        int slot = 9;
+        for (FaithManager.CureCandidate c : pageSlice(cands, p, "WARD", 36)) {
+            if ("CITIZEN".equals(c.kind())) {
+                i.setItem(slot, item(Material.VILLAGER_SPAWN_EGG, "§e" + c.displayName(), "§7CITIZEN",
+                        "§7" + formName + " — " + minutes + " minutes",
+                        "§7Offering: " + offering,
+                        "§aClick: speak the ward (you pay the offering — citizens hold no coin)"));
+            } else if (c.playerId() != null && c.playerId().equals(p.getUniqueId())) {
+                i.setItem(slot, item(Material.PLAYER_HEAD, "§e" + c.displayName() + " (you)",
+                        "§7" + formName + " — " + minutes + " minutes",
+                        "§7Offering: " + offering,
+                        "§aClick: receive the ward"));
+            } else {
+                i.setItem(slot, item(Material.PLAYER_HEAD, "§e" + c.displayName(),
+                        "§7" + formName + " — " + minutes + " minutes",
+                        "§7Offering: " + offering,
+                        "§aClick: speak the ward (they pay the offering)"));
+            }
+            slots.put(slot, c);
+            slot++;
+        }
+        pageButtons(i, p, "WARD", cands.size(), 36, 45, 46);
+        wardSlots.put(p.getUniqueId(), slots);
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    /**
+     * Bestow panel (§F14.3): nearby non-vampire players + citizens,
+     * paged like CURE. Click a player = OFFER the gift (their
+     * consent prompt decides — nothing is charged or granted from
+     * this panel); click a citizen = perform the citizen bestowal.
+     * The header states the local temple's standing: the panel
+     * exists wherever the hub opens, and says why when bestowal is
+     * not possible here.
+     */
+    public void openBestow(Player p) {
+        viewOf.put(p.getUniqueId(), "BESTOW");
+        Inventory i = inv("Bestow Vampirism", 54);
+        Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
+        Temple temple = manager.nearestTempleTo(p.getLocation());
+        if (temple == null) {
+            i.setItem(49, item(Material.PAPER, "§7You stand at no temple",
+                    "§7Bestowal is offered only at a temple of a vampire-founded faith — stand at one."));
+        } else {
+            Religion rel = manager.religion(temple.religionId());
+            if (rel != null && rel.founderStamped())
+                i.setItem(49, item(Material.PAPER, "§5This temple BESTOWS — " + rel.name() + " is a vampire's church",
+                        "§7Offering: " + money(manager.bestowalOffering()) + " (the cure table's mission row)",
+                        "§7You must be of the blood yourself, standing as sire"));
+            else
+                i.setItem(49, item(Material.PAPER, "§cThis temple does not bestow",
+                        "§7" + (rel == null ? "Its faith is unknown." : rel.name() + " is not a vampire-founded faith")
+                                + " — bestowal lives only at a vampire church (religion-keyed, §F14.3)",
+                        "§7A church in a vampire-led faction gains no bestowal from its rulers"));
+        }
+        List<FaithManager.CureCandidate> cands = manager.bestowCandidates(p);
+        if (cands.isEmpty())
+            i.setItem(22, item(Material.PAPER, "§7No one near to offer the gift",
+                    "§7Non-vampire players and citizens within 32 blocks appear here."));
+        int slot = 0;
+        for (FaithManager.CureCandidate c : pageSlice(cands, p, "BESTOW", 45)) {
+            boolean isPlayer = "PLAYER".equals(c.kind());
+            List<String> lore = new ArrayList<>();
+            lore.add("§7" + c.kind() + (c.race() == null || c.race().isEmpty() ? "" : " · race: " + c.race()));
+            lore.add("§7Offering: " + money(manager.bestowalOffering()) + (isPlayer
+                    ? " — paid by the recipient, on acceptance"
+                    : " — paid by YOU, the officiant (citizens hold no coin)"));
+            lore.add(isPlayer ? "§aClick: OFFER the gift — they decide (60 seconds; refusal is unpunished)"
+                    : "§aClick: bestow — a citizen's willingness is their own faith's law");
+            i.setItem(slot, item(isPlayer ? Material.PLAYER_HEAD : Material.VILLAGER_SPAWN_EGG,
+                    "§e" + c.displayName(), lore.toArray(new String[0])));
+            slots.put(slot, c);
+            slot++;
+        }
+        pageButtons(i, p, "BESTOW", cands.size(), 45, 45, 46);
+        bestowSlots.put(p.getUniqueId(), slots);
+        i.setItem(53, item(Material.ARROW, "§eBack"));
+        p.openInventory(i);
+    }
+
+    /**
+     * The recipient's consent prompt (§F14.3): Accept / Decline over
+     * the manager's one pending record, the lore carrying the Door 2
+     * disclosure in substance — the trait consequences and the
+     * signature-slot sentence naming the recipient's base race. The
+     * text /faith bestow accept|decline answers the same record.
+     */
+    public void openBestowConfirm(Player p) {
+        viewOf.put(p.getUniqueId(), "BESTOW_CONFIRM");
+        Inventory i = inv("The Gift Is Offered", 27);
+        FaithManager.PendingBestowal pb = manager.pendingBestowalFor(p.getUniqueId());
+        if (pb == null) {
+            i.setItem(13, item(Material.BARRIER, "§cThe offer has lapsed", "§7An expired offer charges nothing and records nothing."));
+            i.setItem(26, item(Material.ARROW, "§eBack"));
+            p.openInventory(i);
+            return;
+        }
+        String sireName = Bukkit.getOfflinePlayer(pb.officiant()).getName();
+        String raceName = manager.races().raceDisplayName(p.getUniqueId());
+        List<String> lore = new ArrayList<>();
+        lore.add("§7Offered by " + (sireName == null ? "a priest of the faith" : sireName) + ", standing as your sire");
+        lore.add("§7Becoming a vampire replaces your " + (raceName == null || raceName.isEmpty() ? "base race" : raceName)
+                + " skill with Summon Thrall for as long as you carry the subrace");
+        lore.add("§7The turning is instant — a temple rite, no turning period");
+        lore.add("§eOffering: " + money(pb.amount()) + " — paid by you, only on acceptance");
+        lore.add("§7Declining costs nothing and is never held against you");
+        lore.add("§7The offer lapses " + new java.util.Date(pb.expiresAt()));
+        i.setItem(13, item(Material.REDSTONE, "§5The gift of " + manager.religionName(pb.faithId()), lore.toArray(new String[0])));
+        i.setItem(11, item(Material.EMERALD, "§aACCEPT the gift", "§7This click takes the offering and grants the subrace at once"));
+        i.setItem(15, item(Material.BARRIER, "§cDecline", "§7Nothing is charged; nothing is recorded against you"));
+        i.setItem(26, item(Material.ARROW, "§eBack"));
         p.openInventory(i);
     }
 
@@ -1048,6 +1255,8 @@ public final class FaithHub implements Listener {
         cureConfirmSel.remove(u);
         settleConfirmSel.remove(u);
         warCbTarget.remove(u);
+        wardSlots.remove(u);
+        bestowSlots.remove(u);
     }
 
     // ------------------------------------------------------------ clicks
@@ -1084,6 +1293,7 @@ public final class FaithHub implements Listener {
                 else if (slot == 25) { setPageOf(p, "CURE", 0); openCure(p); }
                 else if (slot == 20) { setPageOf(p, "PILGRIMAGE", 0); openPilgrimage(p); }
                 else if (slot == 24) { setPageOf(p, "BLESS", 0); openBless(p); }
+                else if (slot == 26) { setPageOf(p, "BESTOW", 0); openBestow(p); }
             }
             case "PILGRIMAGE" -> {
                 // GUI-flow S9 (1.2.7): the greyed pilgrim's tools
@@ -1250,6 +1460,7 @@ public final class FaithHub implements Listener {
                 openPilgrimage(p);
             }
             case "BLESS" -> {
+                if (slot == 48) { setPageOf(p, "WARD", 0); openWard(p); return; }
                 Map<Integer, FaithManager.CureCandidate> slots = blessSlots.get(p.getUniqueId());
                 FaithManager.CureCandidate c = slots == null ? null : slots.get(slot);
                 if (c == null) return;
@@ -1263,6 +1474,49 @@ public final class FaithHub implements Listener {
                 }
                 p.sendMessage("§e[Faith] " + result);
                 openBless(p);
+            }
+            case "WARD" -> {
+                Map<Integer, FaithManager.CureCandidate> slots = wardSlots.get(p.getUniqueId());
+                FaithManager.CureCandidate c = slots == null ? null : slots.get(slot);
+                if (c == null) return;
+                String result;
+                if ("PLAYER".equals(c.kind())) {
+                    Player target = Bukkit.getPlayer(c.playerId());
+                    result = target == null ? "FAILED: " + c.displayName() + " is no longer online."
+                            : manager.performWard(p, target);
+                } else {
+                    result = manager.performWardOnCitizen(p, c.citizenId());
+                }
+                p.sendMessage("§e[Faith] " + result);
+                openWard(p);
+            }
+            case "BESTOW" -> {
+                Map<Integer, FaithManager.CureCandidate> slots = bestowSlots.get(p.getUniqueId());
+                FaithManager.CureCandidate c = slots == null ? null : slots.get(slot);
+                if (c == null) return;
+                String result;
+                if ("PLAYER".equals(c.kind())) {
+                    // The panel click OFFERS — the recipient's own
+                    // consent (hub prompt or /faith bestow accept)
+                    // is the only road to a grant (§F14.3).
+                    Player target = Bukkit.getPlayer(c.playerId());
+                    result = target == null ? "FAILED: " + c.displayName() + " is no longer online."
+                            : manager.offerBestowal(p, target);
+                } else {
+                    result = manager.performBestowalOnCitizen(p, c.citizenId());
+                }
+                p.sendMessage("§5[Faith] " + result);
+                openBestow(p);
+            }
+            case "BESTOW_CONFIRM" -> {
+                if (slot == 15) {
+                    p.sendMessage("§5[Faith] " + manager.declineBestowal(p));
+                    openHub(p);
+                    return;
+                }
+                if (slot != 11) return;
+                p.sendMessage("§5[Faith] " + manager.acceptBestowal(p));
+                openHub(p);
             }
             case "CURE" -> {
                 Map<Integer, FaithManager.CureCandidate> slots = cureSlots.get(p.getUniqueId());

@@ -31,7 +31,12 @@ class RecordFormatTest {
                 "id: test_faith",
                 "Tenets: SUN, CRAFT",
                 "Proselytizing · founded by PLAYER",
-                "State: ACTIVE"), lines);
+                "State: ACTIVE",
+                // §F14.5 (1.2.12): the directory gains the rites +
+                // blessing lines — SUN/CRAFT is a MISSION-posture
+                // mortal faith: it cures, and it blesses.
+                "Rites: cures vampirism",
+                "Blessing: blesses against the sickness"), lines);
         assertTrue(RecordFormat.directoryLines(religion(false, "", "ACTIVE"))
                 .contains("Insular · founded by PLAYER"));
     }
@@ -41,7 +46,7 @@ class RecordFormatTest {
         List<String> lines = RecordFormat.directoryLines(religion(true, "parent_faith", "HISTORICAL"));
         assertTrue(lines.contains("State: HISTORICAL"));
         assertTrue(lines.contains("Heresy of parent_faith"));
-        assertEquals(5, lines.size());
+        assertEquals(7, lines.size()); // 1.2.12: + the §F14 rites and blessing lines
     }
 
     /** FA-03: no record at all still renders the declared faith + the empty line, as both legs always have. */

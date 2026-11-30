@@ -102,6 +102,8 @@ public final class ArgutusFaith extends JavaPlugin {
         getServer().getPluginManager().registerEvents(hub, this);
         getServer().getPluginManager().registerEvents(
                 new com.argutus.faith.gui.PilgrimageEvents(manager), this);
+        getServer().getPluginManager().registerEvents(
+                new com.argutus.faith.gui.WardEvents(manager), this);
         FaithCommand cmd = new FaithCommand(hub, manager);
         if (getCommand("faith") != null) {
             getCommand("faith").setExecutor(cmd);

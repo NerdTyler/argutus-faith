@@ -14,6 +14,7 @@ import com.argutus.faith.logic.RecordFormat;
 import com.argutus.faith.logic.SettlementLogic;
 import com.argutus.faith.logic.SwitchGate;
 import com.argutus.faith.logic.Tenets;
+import com.argutus.faith.logic.VampireChurchMath;
 import com.argutus.faith.model.FactionSettlement;
 import com.argutus.faith.model.PilgrimState;
 import com.argutus.faith.model.Religion;
@@ -76,6 +77,7 @@ public final class FaithManager {
     public void enable() {
         data = store.load();
         seedReligions();
+        backfillFounderStamps();
         runMigration();
         save();
     }
@@ -200,6 +202,210 @@ public final class FaithManager {
         save();
     }
 
+    // ------------------------------------------------------------ §F14 founder stamp + standings (1.2.12)
+
+    /**
+     * Stamp a NEW religion at its founding (§F14.2), from the
+     * founder's CURRENT state: PLAYER → the Races vampire read;
+     * NPC with a citizen founderId → the citizen's vampire read.
+     * When the needed hook is unavailable the founding still
+     * succeeds and the field stays ABSENT — derivation picks it up
+     * on a later boot rather than guessing. SEEDED religions and
+     * the Cult of the State are never stamped here (the cult record
+     * is built directly in foundStateCult with a blank founderId,
+     * and seeded records in seedReligions likewise).
+     */
+    private void stampAtFounding(Religion r, String founderType, String founderId) {
+        if (r == null || founderId == null || founderId.isBlank()) return;
+        try {
+            UUID fid = UUID.fromString(founderId);
+            if ("PLAYER".equals(founderType)) {
+                if (races.available()) r.setFounderVampire(races.isVampire(fid));
+            } else if ("NPC".equals(founderType)) {
+                if (npcs.available()) {
+                    NpcsHook.CitizenInfo c = npcs.citizenById(fid);
+                    if (c != null) r.setFounderVampire(c.vampire());
+                }
+            }
+        } catch (IllegalArgumentException ignored) { /* a non-UUID founderId carries no readable state */ }
+    }
+
+    /**
+     * One-time backfill (§F14.2): every religion whose stored record
+     * LACKS the founder-vampire key is derived once, by the ladder
+     * in VampireChurchMath, and the result persisted. A record whose
+     * rung needs an unavailable hook stays un-derived (DEFER) — it
+     * is never guessed false out of a missing hook. The unknowable
+     * land on the rung-5 fallback: stamp FALSE + list UNRESOLVED in
+     * the boot log and the Faith event log, for the admin stamp
+     * command to settle. No code path ever recomputes a carried
+     * stamp — this loop skips any record that carries one.
+     */
+    private void backfillFounderStamps() {
+        for (Religion r : data.religions.values()) {
+            if (r.founderVampire() != null) continue;
+            boolean hasPerson = r.founderId() != null && !r.founderId().isBlank()
+                    && ("PLAYER".equals(r.founderType()) || "NPC".equals(r.founderType()));
+            VampireChurchMath.StampResult res;
+            if (!hasPerson) {
+                res = VampireChurchMath.derivePlayerStamp(false, false, null, 0, r.createdAt(), null, 0);
+            } else if ("NPC".equals(r.founderType())) {
+                Boolean cv = null; boolean citizenGone = false;
+                if (npcs.available()) {
+                    try {
+                        NpcsHook.CitizenInfo c = npcs.citizenById(UUID.fromString(r.founderId()));
+                        if (c == null) citizenGone = true; else cv = c.vampire();
+                    } catch (IllegalArgumentException ignored) { citizenGone = true; }
+                }
+                res = citizenGone ? VampireChurchMath.StampResult.UNRESOLVED_FALSE
+                        : VampireChurchMath.deriveCitizenStamp(npcs.available(), cv);
+            } else {
+                UUID fid = null;
+                try { fid = UUID.fromString(r.founderId()); } catch (IllegalArgumentException ignored) {}
+                if (fid == null) res = VampireChurchMath.StampResult.UNRESOLVED_FALSE;
+                else if (!races.available()) res = VampireChurchMath.StampResult.DEFER;
+                else res = VampireChurchMath.derivePlayerStamp(true, true, races.isVampire(fid),
+                        races.vampireSinceMillis(fid), r.createdAt(),
+                        races.hasVampireHistory(fid), races.lineageTurningMillis(fid));
+            }
+            switch (res) {
+                case TRUE -> {
+                    r.setFounderVampire(true);
+                    plugin.getLogger().info("§F14 founder stamp backfilled: " + r.id()
+                            + " (" + r.name() + ") — VAMPIRE-founded, proven by the ladder.");
+                }
+                case FALSE -> r.setFounderVampire(false);
+                case UNRESOLVED_FALSE -> {
+                    r.setFounderVampire(false);
+                    plugin.getLogger().warning("§F14 founder stamp UNRESOLVED for " + r.id() + " (" + r.name()
+                            + "), founder " + r.founderId() + " — stamped FALSE by the rung-5 fallback (never brand on suspicion)."
+                            + " Settle it with /faith founderstamp " + r.id() + " <vampire|mortal>.");
+                    data.addEvent(System.currentTimeMillis() + "|FOUNDER_STAMP_UNRESOLVED faith=" + r.id()
+                            + " founder=" + r.founderId());
+                }
+                case DEFER -> { /* the hook a rung needs is absent this boot; derivation retries on a later boot */ }
+            }
+        }
+    }
+
+    /** Admin surface (§F14.2): set a religion's founder stamp by ruling. Logs FOUNDER_STAMP_SET. */
+    public String setFounderStamp(String religionId, boolean vampire) {
+        Religion r = religion(religionId);
+        if (r == null) return "FAILED: unknown religion " + religionId;
+        r.setFounderVampire(vampire);
+        data.addEvent(System.currentTimeMillis() + "|FOUNDER_STAMP_SET faith=" + r.id() + " founder-vampire=" + vampire + " (admin ruling)");
+        save();
+        return "OK: founder stamp for " + r.name() + " (" + r.id() + ") is now "
+                + (vampire ? "VAMPIRE — its churches bestow and never cure." : "MORTAL — its churches stand under the ordinary law.");
+    }
+
+    /** The faction that HOLDS a temple for the §F14 gates: the custodian, falling back to the registering faction. */
+    private UUID templeHolder(Temple t) {
+        return t.custodianFactionId() != null ? t.custodianFactionId() : t.factionId();
+    }
+
+    /** Gate (b)'s live read: is the temple's HOLDER currently led by a vampire? Factions unavailable or leaderless = gate open. */
+    private boolean holderLeaderIsVampire(Temple t) {
+        if (t == null || !factions.available() || !races.available()) return false;
+        FactionsHook.FactionInfo fi = factions.byId(templeHolder(t));
+        return fi != null && fi.leader() != null && races.isVampire(fi.leader());
+    }
+
+    private String holderFactionLabel(Temple t) {
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(templeHolder(t)) : null;
+        return fi != null && fi.name() != null && !fi.name().isEmpty() ? fi.name() : String.valueOf(templeHolder(t));
+    }
+
+    private String holderLeaderName(Temple t) {
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(templeHolder(t)) : null;
+        if (fi == null || fi.leader() == null) return "their leader";
+        String n = plugin.getServer().getOfflinePlayer(fi.leader()).getName();
+        return n == null || n.isEmpty() ? fi.leader().toString() : n;
+    }
+
+    /** Faction display for the directory legs: name + government via the Factions hook, degrading to the raw UUID when unavailable (§F14.5). */
+    public String factionLabel(UUID factionId) {
+        if (factionId == null) return "";
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
+        if (fi == null) return factionId.toString();
+        String nm = fi.name() == null || fi.name().isEmpty() ? factionId.toString() : fi.name();
+        return nm + " (" + fi.governmentId() + ")";
+    }
+
+    /**
+     * THE cure standing of a temple (§F14.1) — the one availability
+     * read behind both cure methods, both quotes, the directory and
+     * the hub panels. Composed fresh from the stamp + the live
+     * leader read + tenet posture; nobody re-derives it.
+     */
+    public VampireChurchMath.RiteStanding cureStanding(Temple t) {
+        Religion rel = t == null ? null : religion(t.religionId());
+        CureMath.Posture posture = rel == null ? CureMath.Posture.STANDARD : CureMath.posture(rel.tenets());
+        return VampireChurchMath.cureAvailability(posture, rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+    }
+
+    /** THE blessing standing of a temple (§F14.4) — the second availability composition, on the same rails. */
+    public VampireChurchMath.BlessingStanding blessingStanding(Temple t) {
+        Religion rel = t == null ? null : religion(t.religionId());
+        CureMath.Posture posture = rel == null ? CureMath.Posture.STANDARD : CureMath.posture(rel.tenets());
+        return VampireChurchMath.blessingAvailability(posture, rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+    }
+
+    /** The form the ward takes at this temple (§F14.4): a pure function of the temple's standing at grant time. */
+    public VampireChurchMath.WardForm wardFormAt(Temple t) {
+        Religion rel = t == null ? null : religion(t.religionId());
+        return VampireChurchMath.wardForm(rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+    }
+
+    /**
+     * The per-temple directory field set (§F14.5): rite advertisement
+     * + blessing line + ward line + the urging readout, all from the
+     * one availability family. ONE provider for the hub Temples page
+     * and /faith temples.
+     */
+    public List<String> templeRiteLines(Temple t) {
+        List<String> out = new ArrayList<>();
+        if (t == null || religion(t.religionId()) == null) return out;
+        out.add("Rites: " + switch (cureStanding(t)) {
+            case CURES -> "cures vampirism";
+            case BESTOWS -> "bestows vampirism";
+            case SUSPENDED_LEADER -> "cures suspended — " + holderFactionLabel(t) + " is vampire-led";
+            case REFUSES_FOUNDER -> "does not cure — a vampire's church";
+            case REFUSES_TENETS -> "does not cure (tenets)";
+        });
+        out.add("Blessing: " + switch (blessingStanding(t)) {
+            case BLESSES -> "blesses against the sickness";
+            case REFUSES_TENETS -> "does not bless (tenets)";
+            case REMOVED_FOUNDER -> "blessing removed — vampire church";
+            case SUSPENDED_LEADER -> "blessing suspended — " + holderFactionLabel(t) + " is vampire-led";
+        });
+        out.add("Ward: speaks the " + (wardFormAt(t) == VampireChurchMath.WardForm.MANTLE ? "Mantle of the Dead" : "Ward"));
+        UrgingReadout ur = urgingReadout(t);
+        if (ur != null)
+            out.add("The priests urge conversion — " + ur.adherents() + " of " + ur.total()
+                    + " citizens adhere, " + ur.drifting() + " drifting toward the faith.");
+        return out;
+    }
+
+    /** The urging readout (§F14.6): null unless the temple's faith is founder-stamped. */
+    public record UrgingReadout(int adherents, int drifting, int total) {}
+
+    public UrgingReadout urgingReadout(Temple t) {
+        if (t == null) return null;
+        Religion rel = religion(t.religionId());
+        if (rel == null || !rel.founderStamped()) return null;
+        if (!npcs.available()) return new UrgingReadout(0, 0, 0);
+        List<String> faiths = new ArrayList<>();
+        List<String> drifts = new ArrayList<>();
+        for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+            if (!c.alive() || !t.factionId().equals(c.ownerFactionId())) continue;
+            faiths.add(data.citizenFaith.getOrDefault(c.id(), ""));
+            drifts.add(data.driftProgress.getOrDefault(c.id(), ""));
+        }
+        int[] counts = VampireChurchMath.urgingCounts(faiths, drifts, t.religionId());
+        return new UrgingReadout(counts[0], counts[1], counts[2]);
+    }
+
     // ------------------------------------------------------------ persecution ledger
 
     /**
@@ -295,6 +501,7 @@ public final class FaithManager {
         int n = 2;
         while (data.religions.containsKey(id)) id = slugify(name) + "_" + (n++);
         Religion r = new Religion(id, name.trim(), founderType, founderId, up, proselytizing, System.currentTimeMillis());
+        stampAtFounding(r, founderType, founderId);
         data.religions.put(id, r);
         data.addEvent(System.currentTimeMillis() + "|RELIGION_FOUNDED " + name + " (" + id + ") by " + founderType);
         if (factionId != null) {
@@ -850,6 +1057,21 @@ public final class FaithManager {
                     + " (this is a " + temple.tier() + ").";
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
+        // §F14.1 gates (a) + (b), read from the ONE availability
+        // composition — before posture, before the offering: a
+        // refused rite never touches money.
+        VampireChurchMath.RiteStanding standing = cureStanding(temple);
+        if (standing == VampireChurchMath.RiteStanding.BESTOWS) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName() + " reason=FOUNDER_VAMPIRE");
+            save();
+            return "FAILED: " + rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
+        }
+        if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName() + " reason=LEADER_VAMPIRE");
+            save();
+            return "FAILED: The churches of " + holderFactionLabel(temple) + " do not cure while "
+                    + holderLeaderName(temple) + "'s kind rules them.";
+        }
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName()
@@ -947,6 +1169,19 @@ public final class FaithManager {
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
         long now = System.currentTimeMillis();
+        // §F14.1 gates (a) + (b) — the same composition, the same order as the player rite.
+        VampireChurchMath.RiteStanding standing = cureStanding(temple);
+        if (standing == VampireChurchMath.RiteStanding.BESTOWS) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname + " reason=FOUNDER_VAMPIRE");
+            save();
+            return "FAILED: " + rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
+        }
+        if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER) {
+            data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname + " reason=LEADER_VAMPIRE");
+            save();
+            return "FAILED: The churches of " + holderFactionLabel(temple) + " do not cure while "
+                    + holderLeaderName(temple) + "'s kind rules them.";
+        }
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname
@@ -1031,6 +1266,13 @@ public final class FaithManager {
                     + " (this is a " + temple.tier() + ").");
         Religion rel = religion(temple.religionId());
         if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
+        // §F14.1: the quote reads the same standing the rite runs.
+        VampireChurchMath.RiteStanding standing = cureStanding(temple);
+        if (standing == VampireChurchMath.RiteStanding.BESTOWS)
+            return CureQuote.refused(rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
+        if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER)
+            return CureQuote.refused("The churches of " + holderFactionLabel(temple) + " do not cure while "
+                    + holderLeaderName(temple) + "'s kind rules them.");
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE)
             return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
@@ -1066,6 +1308,13 @@ public final class FaithManager {
             return CureQuote.refused("a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").");
         Religion rel = religion(temple.religionId());
         if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
+        // §F14.1: the quote reads the same standing the rite runs.
+        VampireChurchMath.RiteStanding standing = cureStanding(temple);
+        if (standing == VampireChurchMath.RiteStanding.BESTOWS)
+            return CureQuote.refused(rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
+        if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER)
+            return CureQuote.refused("The churches of " + holderFactionLabel(temple) + " do not cure while "
+                    + holderLeaderName(temple) + "'s kind rules them.");
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE)
             return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
@@ -1807,6 +2056,12 @@ public final class FaithManager {
         if (offRefusal != null) return offRefusal;
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
+        // §F14.4: the blessing under vampire law — founder gate,
+        // then leader gate, then posture (the cure's order). A
+        // removed/suspended rite never touches money. Blessings
+        // already granted are NOT revoked by this law.
+        String blessGate = blessingGateRefusal(temple, rel, recipient.getName(), null);
+        if (blessGate != null) return blessGate;
         if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
             return "FAILED: " + rel.name() + " will not bless against the sickness — its tenets embrace death and undeath.";
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
@@ -1850,6 +2105,9 @@ public final class FaithManager {
         if (offRefusal != null) return offRefusal;
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
+        // §F14.4: the blessing under vampire law — the same gates as the player rite.
+        String blessGate = blessingGateRefusal(temple, rel, null, cname);
+        if (blessGate != null) return blessGate;
         if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
             return "FAILED: " + rel.name() + " will not bless against the sickness — its tenets embrace death and undeath.";
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
@@ -1886,6 +2144,589 @@ public final class FaithManager {
     public long blessingUntil(UUID playerId) {
         PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
         return st == null ? 0 : st.blessingUntil();
+    }
+
+    /**
+     * The §F14.4 vampire-law gates on the blessing, shared by both
+     * blessing methods: founder gate → leader gate, read from the
+     * ONE blessing standing. Returns the refusal (and logs
+     * BLESSING_REFUSED), or null when the rite may proceed to the
+     * posture check. Exactly one of playerName / citizenName is set.
+     */
+    private String blessingGateRefusal(Temple temple, Religion rel, String playerName, String citizenName) {
+        VampireChurchMath.BlessingStanding standing = blessingStanding(temple);
+        String who = playerName != null ? "recipient=" + playerName : "citizen=" + citizenName;
+        long now = System.currentTimeMillis();
+        if (standing == VampireChurchMath.BlessingStanding.REMOVED_FOUNDER) {
+            data.addEvent(now + "|BLESSING_REFUSED faith=" + rel.id() + " " + who + " reason=FOUNDER_VAMPIRE");
+            save();
+            return "FAILED: " + rel.name() + " does not bless against the sickness — it is a vampire's church, founded by one of the blood. Its blessing runs the other way.";
+        }
+        if (standing == VampireChurchMath.BlessingStanding.SUSPENDED_LEADER) {
+            data.addEvent(now + "|BLESSING_REFUSED faith=" + rel.id() + " " + who + " reason=LEADER_VAMPIRE");
+            save();
+            return "FAILED: The churches of " + holderFactionLabel(temple) + " do not bless against the sickness while "
+                    + holderLeaderName(temple) + "'s kind rules them.";
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------ bestowal (§F14.3, 1.2.12)
+
+    /** A standing bestowal offer (the TurningOffer shape): recipient -> officiant, temple, faith, amount, 60s expiry. Faith-side state; the grant flows through Races' one door at accept. */
+    public record PendingBestowal(UUID recipient, UUID officiant, UUID templeId, String faithId, double amount, long expiresAt) {}
+
+    private final Map<UUID, PendingBestowal> pendingBestowals = new HashMap<>();
+
+    /** The live pending offer for a recipient, or null — an expired offer is dropped and reads as none (expiry charges nothing, records nothing). */
+    public PendingBestowal pendingBestowalFor(UUID recipientId) {
+        if (recipientId == null) return null;
+        PendingBestowal pb = pendingBestowals.get(recipientId);
+        if (pb != null && !VampireChurchMath.pendingLive(pb.expiresAt(), System.currentTimeMillis())) {
+            pendingBestowals.remove(recipientId);
+            return null;
+        }
+        return pb;
+    }
+
+    /** The bestowal's offering (the panels print it before any click): the cure table's MISSION row, from the rite's own config block. */
+    public double bestowalOffering() { return bestowalAmount(); }
+
+    /** The bestowal's offering: the cure table's MISSION row, priced from the rite's own config block. */
+    private double bestowalAmount() {
+        return VampireChurchMath.bestowalCost(cfg().getDouble("bestowal.cost", 100),
+                cfg().getDouble("bestowal.mission-multiplier", 0.5));
+    }
+
+    /** Non-vampire players and citizens within 32 blocks of the viewer (the Bestow panel / text list enumeration — the cure candidates, inverted). */
+    public List<CureCandidate> bestowCandidates(Player viewer) {
+        List<CureCandidate> out = new ArrayList<>();
+        if (viewer == null || viewer.getWorld() == null) return out;
+        double radius = 32;
+        if (races.available()) {
+            for (Player p : plugin.getServer().getOnlinePlayers()) {
+                if (p.getUniqueId().equals(viewer.getUniqueId())) continue;
+                if (p.getWorld() == null || !p.getWorld().equals(viewer.getWorld())) continue;
+                if (p.getLocation().distance(viewer.getLocation()) > radius) continue;
+                if (!races.isVampire(p.getUniqueId()))
+                    out.add(new CureCandidate(p.getName(), "PLAYER", p.getUniqueId(), null, ""));
+            }
+        }
+        if (npcs.available()) {
+            for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+                if (!c.alive() || c.vampire()) continue;
+                Location cl = npcs.citizenLocation(c.id());
+                if (cl == null || cl.getWorld() == null || !cl.getWorld().equals(viewer.getWorld())) continue;
+                if (cl.distance(viewer.getLocation()) > radius) continue;
+                String nm = c.name() == null || c.name().isEmpty() ? c.id().toString() : c.name();
+                out.add(new CureCandidate(nm, "CITIZEN", null, c.id(), c.race() == null ? "" : c.race()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Offer the gift to a PLAYER recipient (§F14.3 player flow):
+     * the pre-checks run in the law's order — seam → temple envelope
+     * → religion stamped → priest → officiant is of the blood →
+     * recipient not already a vampire → base-race pre-check → no
+     * open cure state → not blessed → quote — and a passing offer is
+     * recorded as a pending bestowal and PROMPTED to the recipient
+     * (hub confirm view + text accept/decline, one record). Nothing
+     * is charged until acceptance.
+     */
+    public String offerBestowal(Player officiant, Player recipient) {
+        if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
+        if (!races.available() || !races.bestowalSupported())
+            return "FAILED: bestowal is unavailable — ArgutusRaces does not expose the bestowal seam (the cure gates and every other rite are unaffected).";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Temple temple = nearestTemple(recipient.getLocation(), radius);
+        if (temple == null) return "FAILED: no temple is near " + recipient.getName()
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (!rel.founderStamped())
+            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        if (!races.isVampire(officiant.getUniqueId()))
+            return "FAILED: only one of the blood can bestow — the officiant must be a vampire, standing as sire. A mortal priest of the faith can witness, but has no blood to give.";
+        if (races.isVampire(recipient.getUniqueId()))
+            return "FAILED: " + recipient.getName() + " is already a vampire.";
+        Boolean hasRace = races.hasRace(recipient.getUniqueId());
+        if (Boolean.FALSE.equals(hasRace))
+            return "FAILED: " + recipient.getName() + " carries no base race — there is nothing for the gift to take root in.";
+        PilgrimState st = data.pilgrim(PilgrimState.playerKey(recipient.getUniqueId()));
+        if (st != null && VampireChurchMath.openCureState(st.cureState()))
+            return "FAILED: " + recipient.getName() + " walks the road of an unconfirmed cure — that road must finish (or fail) before the gift can be offered.";
+        if (blessingActive(recipient.getUniqueId()))
+            return "FAILED: " + recipient.getName() + " is blessed against the sickness — the gift cannot take root while the blessing holds. It must lapse first.";
+        double amount = bestowalAmount();
+        long now = System.currentTimeMillis();
+        pendingBestowals.put(recipient.getUniqueId(), new PendingBestowal(recipient.getUniqueId(),
+                officiant.getUniqueId(), temple.id(), rel.id(), amount, now + 60_000L));
+        String raceName = races.raceDisplayName(recipient.getUniqueId());
+        String raceLabel = raceName == null || raceName.isEmpty() ? "your base race" : raceName;
+        recipient.sendMessage("§5[Faith] The priest of " + rel.name() + " offers you the gift at the TEMPLE of "
+                + rel.name() + " — vampirism, bestowed as a temple rite, the officiant standing as your sire.");
+        recipient.sendMessage("§5[Faith] Becoming a vampire replaces your " + raceLabel
+                + " skill with Summon Thrall for as long as you carry the subrace. The offering is " + fmt(amount)
+                + ", paid by you only if you accept. Answer within 60 seconds: /faith bestow accept, or /faith bestow decline"
+                + " (or open /faith). Declining costs nothing and is never held against you.");
+        return "The offer is made — " + recipient.getName() + " has 60 seconds to accept the gift of " + rel.name()
+                + ". Offering on acceptance: " + fmt(amount) + " (paid by " + recipient.getName() + ").";
+    }
+
+    /**
+     * Accept a standing offer (§F14.3): charge the recipient first
+     * (failure = the rite fails before any grant), then the Races
+     * seam — seam false → FULL refund; seam true → the offering
+     * deposits into the temple treasury and BESTOWAL is logged. A
+     * bestowed vampire owes NO confirmation and NO relapse.
+     */
+    public String acceptBestowal(Player recipient) {
+        if (recipient == null) return "FAILED: no player.";
+        PendingBestowal pb = pendingBestowalFor(recipient.getUniqueId());
+        if (pb == null) return "FAILED: no bestowal offer stands for you (it may have lapsed — an expired offer charges nothing and records nothing).";
+        pendingBestowals.remove(recipient.getUniqueId());
+        Temple temple = data.temples.get(pb.templeId());
+        Religion rel = religion(pb.faithId());
+        String faithName = rel == null ? pb.faithId() : rel.name();
+        if (pb.amount() > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(recipient.getUniqueId(), pb.amount()))
+                return "FAILED: you cannot pay the offering of " + fmt(pb.amount()) + " — the rite fails before any grant, and nothing is taken.";
+        }
+        if (!races.bestowVampire(recipient.getUniqueId(), pb.officiant())) {
+            if (pb.amount() > 0) vault.deposit(recipient.getUniqueId(), pb.amount()); // full refund — the gift would not take root
+            return "FAILED: the gift would not take root — the offering was returned in full.";
+        }
+        String depositNote = temple == null ? " The offering was consumed by the rite." : depositOffering(temple, pb.amount());
+        String sireName = plugin.getServer().getOfflinePlayer(pb.officiant()).getName();
+        if (sireName == null || sireName.isEmpty()) sireName = pb.officiant().toString();
+        long now = System.currentTimeMillis();
+        data.addEvent(now + "|BESTOWAL faith=" + pb.faithId() + " recipient=" + recipient.getName()
+                + " sire=" + sireName + " temple=TEMPLE offering=" + fmt(pb.amount()));
+        save();
+        Player sire = plugin.getServer().getPlayer(pb.officiant());
+        if (sire != null) sire.sendMessage("§5[Faith] " + recipient.getName() + " accepted the gift — you stand as their sire in the lineage of " + faithName + ".");
+        return "The gift is given — you are a vampire of " + faithName + ", bestowed at its temple, your sire recorded in the lineage. Offering: "
+                + fmt(pb.amount()) + "." + depositNote
+                + " No road home is owed — a bestowal is a turning, not a cure (§F14.3). If the faith is to be yours, declare it: /faith join " + pb.faithId();
+    }
+
+    /** Decline a standing offer: the pending record dies, nothing is charged, nothing is recorded against the recipient — refusal is never punished. */
+    public String declineBestowal(Player recipient) {
+        if (recipient == null) return "FAILED: no player.";
+        PendingBestowal pb = pendingBestowalFor(recipient.getUniqueId());
+        if (pb == null) return "FAILED: no bestowal offer stands for you.";
+        pendingBestowals.remove(recipient.getUniqueId());
+        data.addEvent(System.currentTimeMillis() + "|BESTOWAL_DECLINED faith=" + pb.faithId() + " decliner=" + recipient.getName());
+        save();
+        return "You decline the gift of " + religionName(pb.faithId()) + ". Nothing is charged, and the refusal is never held against you.";
+    }
+
+    /**
+     * Citizen bestowal eligibility, shared by the player surface, its
+     * quote, and the NPC pass (§F14.3/§F14.7): returns null when the
+     * citizen may be bestowed at this temple, else a bar code —
+     * OPEN_CURE / BLESSED / MISSION. The willingness axis is the
+     * cure's own, mirrored (VampireChurchMath).
+     */
+    private String citizenBestowalBar(UUID citizenId, Temple temple) {
+        PilgrimState st = data.pilgrim(PilgrimState.citizenKey(citizenId));
+        if (st != null && VampireChurchMath.openCureState(st.cureState())) return "OPEN_CURE";
+        String ownFaith = faithOfNpc(citizenId);
+        Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
+        CureMath.Posture ownPosture = ownRel == null ? CureMath.Posture.STANDARD : CureMath.posture(ownRel.tenets());
+        return switch (VampireChurchMath.citizenBestowalWillingness(ownPosture,
+                temple.religionId().equals(ownFaith), citizenBlessingActive(citizenId))) {
+            case ACCEPTS -> null;
+            case REFUSES_BLESSED -> "BLESSED";
+            case REFUSES_MISSION -> "MISSION";
+        };
+    }
+
+    /** A bestowal quote for a citizen (the text leg's arm-then-perform figure): refusal, or the exact offering. */
+    public record BestowQuote(String refusal, double amount, String faithName) {
+        static BestowQuote refused(String why) { return new BestowQuote(why, 0, ""); }
+    }
+
+    public BestowQuote bestowQuoteCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return BestowQuote.refused("an officiant and a citizen are required.");
+        if (!npcs.available()) return BestowQuote.refused("citizen bestowal is unavailable — ArgutusNpcs is not present.");
+        NpcsHook.CitizenInfo citizen = npcs.citizenById(citizenId);
+        if (citizen == null) return BestowQuote.refused("no such citizen.");
+        String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
+        String aliveRefusal = citizenAliveRefusal(citizen, cname);
+        if (aliveRefusal != null) return BestowQuote.refused(aliveRefusal.replaceFirst("^FAILED: ", ""));
+        if (citizen.vampire()) return BestowQuote.refused(cname + " is already a vampire.");
+        if (!races.available()) return BestowQuote.refused("bestowal is unavailable — ArgutusRaces is not present (the officiant's blood cannot be read).");
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location patientLoc = npcs.citizenLocation(citizenId);
+        if (patientLoc == null) patientLoc = officiant.getLocation();
+        Temple temple = nearestTemple(patientLoc, radius);
+        if (temple == null) return BestowQuote.refused("no temple is near " + cname + " — the rite must be performed at a temple.");
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return BestowQuote.refused(offRefusal.replaceFirst("^FAILED: ", ""));
+        if (!CureMath.tierAtLeast(temple.tier(), CureMath.TEMPLE))
+            return BestowQuote.refused("a bestowal is a TEMPLE rite (this is a " + temple.tier() + ").");
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return BestowQuote.refused("this temple's faith is unknown.");
+        if (!rel.founderStamped())
+            return BestowQuote.refused(rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.");
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return BestowQuote.refused("no priest of this faith is present.");
+        if (!races.isVampire(officiant.getUniqueId()))
+            return BestowQuote.refused("only one of the blood can bestow — the officiant must be a vampire, standing as sire.");
+        String bar = citizenBestowalBar(citizenId, temple);
+        if ("OPEN_CURE".equals(bar)) return BestowQuote.refused(cname + " walks the road of an unconfirmed cure — that road must finish (or fail) before the gift can be offered.");
+        if ("BLESSED".equals(bar)) return BestowQuote.refused(cname + " is blessed against the sickness — the gift cannot take root while the blessing holds.");
+        if ("MISSION".equals(bar)) return BestowQuote.refused(cname + " refuses the gift — their faith exists to cure this, not to bestow it.");
+        return new BestowQuote(null, bestowalAmount(), rel.name());
+    }
+
+    /**
+     * The bestowal rite for an NPC citizen (§F14.3 citizen flow):
+     * performCureOnCitizen mirrored part for part — TEMPLE tier,
+     * the OFFICIANT pays, an unlocated citizen stands at the
+     * officiant's temple — with willingness inverted along the
+     * cure's own axis. On success the citizen takes the FULL drift
+     * step toward the bestowing faith at the rite (100 points: a
+     * bestowal has no road home and no second delivery point).
+     */
+    public String performBestowalOnCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return "FAILED: an officiant and a citizen are required.";
+        if (!npcs.available()) return "FAILED: citizen bestowal is unavailable — ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo citizen = npcs.citizenById(citizenId);
+        if (citizen == null) return "FAILED: no such citizen.";
+        String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
+        String aliveRefusal = citizenAliveRefusal(citizen, cname);
+        if (aliveRefusal != null) return aliveRefusal;
+        if (citizen.vampire()) return "FAILED: " + cname + " is already a vampire.";
+        if (!races.available()) return "FAILED: bestowal is unavailable — ArgutusRaces is not present (the officiant's blood cannot be read).";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location patientLoc = npcs.citizenLocation(citizenId);
+        if (patientLoc == null) patientLoc = officiant.getLocation(); // unlocated citizen: the officiant's temple stands in
+        Temple temple = nearestTemple(patientLoc, radius);
+        if (temple == null) return "FAILED: no temple is near " + cname
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
+        if (!CureMath.tierAtLeast(temple.tier(), CureMath.TEMPLE))
+            return "FAILED: a bestowal is a TEMPLE rite (this is a " + temple.tier() + ").";
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (!rel.founderStamped())
+            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        if (!races.isVampire(officiant.getUniqueId()))
+            return "FAILED: only one of the blood can bestow — the officiant must be a vampire, standing as sire.";
+        String bar = citizenBestowalBar(citizenId, temple);
+        if ("OPEN_CURE".equals(bar))
+            return "FAILED: " + cname + " walks the road of an unconfirmed cure — that road must finish (or fail) before the gift can be offered.";
+        if ("BLESSED".equals(bar))
+            return "FAILED: " + cname + " is blessed against the sickness — the gift cannot take root while the blessing holds.";
+        if ("MISSION".equals(bar))
+            return "FAILED: " + cname + " refuses the gift — their faith exists to cure this, not to bestow it.";
+        double amount = bestowalAmount();
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(officiant.getUniqueId(), amount))
+                return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
+        }
+        if (!npcs.setCitizenSubrace(citizenId, "VAMPIRE")) {
+            if (amount > 0) vault.deposit(officiant.getUniqueId(), amount); // refund — record would not update
+            return "FAILED: the gift would not take root — the citizen's record could not be updated, and your offering was returned.";
+        }
+        addCureDriftStep(citizenId, rel.id(), 100.0); // the FULL step at the rite (§F14.3)
+        String depositNote = depositOffering(temple, amount);
+        data.addEvent(System.currentTimeMillis() + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                + " sire=" + officiant.getName() + " temple=TEMPLE offering=" + fmt(amount) + " paid-by=officiant");
+        save();
+        return "The gift is given — " + cname + " is turned at the " + temple.tier() + " of " + rel.name()
+                + ", and you stand as sire in the rite's record. Offering: " + fmt(amount)
+                + " (paid by you, the officiant — citizens hold no coin)." + depositNote;
+    }
+
+    // ------------------------------------------------------------ the ward (§F14.4, 1.2.12)
+
+    /** True while a player's ward holds. */
+    public boolean wardActive(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st != null && PilgrimageMath.wardActive(st.wardUntil(), System.currentTimeMillis());
+    }
+
+    /** True while a citizen's ward holds. */
+    public boolean citizenWardActive(UUID citizenId) {
+        PilgrimState st = citizenId == null ? null : data.pilgrim(PilgrimState.citizenKey(citizenId));
+        return st != null && PilgrimageMath.wardActive(st.wardUntil(), System.currentTimeMillis());
+    }
+
+    public long wardUntilMillis(UUID playerId) {
+        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        return st == null ? 0 : st.wardUntil();
+    }
+
+    /**
+     * The citizen a spawned entity embodies, matched through the
+     * census entityRef (the WardEvents lookup): null when no citizen
+     * record claims the entity — a blank entityRef is unmatched,
+     * never an error.
+     */
+    public UUID citizenIdByEntity(UUID entityId) {
+        if (entityId == null || !npcs.available()) return null;
+        for (NpcsHook.CitizenInfo c : npcs.citizens())
+            if (VampireChurchMath.entityRefMatches(c.entityRef(), entityId)) return c.id();
+        return null;
+    }
+
+    /** Grant-time sweep (§F14.4): hostiles already locked onto the recipient within 32 blocks have their target cleared — the ward stops the hunt from the first instant. The box query is only the candidate fetch; each candidate is filtered by its TRUE distance (a box diagonal reaches ~55 blocks, beyond the specced radius). */
+    private void wardSweep(Location center, org.bukkit.entity.LivingEntity recipientEntity) {
+        if (center == null || center.getWorld() == null || recipientEntity == null) return;
+        double r = VampireChurchMath.WARD_SWEEP_RADIUS;
+        for (org.bukkit.entity.Entity e : center.getWorld().getNearbyEntities(center, r, r, r))
+            if (e instanceof org.bukkit.entity.Enemy && e instanceof org.bukkit.entity.Mob mob
+                    && VampireChurchMath.wardSweepInRange(e.getLocation().distance(center))
+                    && recipientEntity.equals(mob.getTarget())) mob.setTarget(null);
+    }
+
+    /** The citizen's spawned entity, when embodied (the ward sweep's center of effect for citizens). */
+    private org.bukkit.entity.LivingEntity citizenEntity(UUID citizenId) {
+        NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
+        if (c == null || c.entityRef() == null || c.entityRef().isBlank()) return null;
+        try {
+            org.bukkit.entity.Entity e = org.bukkit.Bukkit.getEntity(UUID.fromString(c.entityRef().trim()));
+            return e instanceof org.bukkit.entity.LivingEntity le ? le : null;
+        } catch (IllegalArgumentException ignored) { return null; }
+    }
+
+    /**
+     * THE WARD for a player (§F14.4): the blessing's envelope
+     * verbatim, its own price row, NO tenet-posture refusal and NO
+     * vampire-law gate — the ward is against nothing. The FORM is
+     * the granting temple's standing, stamped on the record at
+     * grant: a vampire church speaks the Mantle of the Dead.
+     * Re-warding REFRESHES from now, never stacks. Race-blind: a
+     * vampire can be warded.
+     */
+    public String performWard(Player officiant, Player recipient) {
+        if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Temple temple = nearestTemple(recipient.getLocation(), radius);
+        if (temple == null) return "FAILED: no temple is near " + recipient.getName() + " — the ward is spoken at a temple.";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
+        double amount = cfg().getDouble("blessing.ward-offering", 25);
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(recipient.getUniqueId(), amount))
+                return "FAILED: " + recipient.getName() + " cannot pay the ward offering of " + fmt(amount) + ".";
+        }
+        VampireChurchMath.WardForm form = wardFormAt(temple);
+        long now = System.currentTimeMillis();
+        long until = PilgrimageMath.wardUntil(now, cfg().getLong("blessing.ward-minutes", 30));
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
+        st.setDisplayName(recipient.getName());
+        st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
+        String depositNote = depositOffering(temple, amount);
+        wardSweep(recipient.getLocation(), recipient);
+        data.addEvent(now + "|WARD faith=" + rel.id() + " recipient=" + recipient.getName()
+                + " form=" + form.name() + " until=" + until);
+        save();
+        return form == VampireChurchMath.WardForm.MANTLE
+                ? "The Mantle of the Dead settles on " + recipient.getName() + " — spoken by " + rel.name()
+                        + ", the vampire's church: the dead do not trouble you, and the hostile world lets you pass until "
+                        + new java.util.Date(until) + ". It stops the hunt, not the hit. Offering: " + fmt(amount) + "." + depositNote
+                : "The Ward of " + rel.name() + " rests on " + recipient.getName()
+                        + " — the hostile world lets you pass until " + new java.util.Date(until)
+                        + ". It stops the hunt, not the hit. Offering: " + fmt(amount) + "." + depositNote;
+    }
+
+    /** The ward for a citizen recipient: the blessing's citizen path mirrored — aliveness gate, unlocated stands at the officiant's temple, the OFFICIANT pays, no willingness invented. */
+    public String performWardOnCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return "FAILED: an officiant and a citizen are required.";
+        if (!npcs.available()) return "FAILED: citizen ward is unavailable — ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
+        if (c == null) return "FAILED: no such citizen.";
+        String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        String aliveRefusal = citizenAliveRefusal(c, cname);
+        if (aliveRefusal != null) return aliveRefusal;
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location loc = npcs.citizenLocation(citizenId);
+        if (loc == null) loc = officiant.getLocation();
+        Temple temple = nearestTemple(loc, radius);
+        if (temple == null) return "FAILED: no temple is near " + cname + " — the ward is spoken at a temple.";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return "FAILED: this temple's faith is unknown.";
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return "FAILED: no priest of this faith is present.";
+        double amount = cfg().getDouble("blessing.ward-offering", 25);
+        if (amount > 0) {
+            if (!vault.available()) return "FAILED: the rite's offering cannot be paid — no economy is available.";
+            if (!vault.withdraw(officiant.getUniqueId(), amount))
+                return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
+        }
+        VampireChurchMath.WardForm form = wardFormAt(temple);
+        long now = System.currentTimeMillis();
+        long until = PilgrimageMath.wardUntil(now, cfg().getLong("blessing.ward-minutes", 30));
+        PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
+        st.setDisplayName(cname);
+        st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
+        String depositNote = depositOffering(temple, amount);
+        org.bukkit.entity.LivingEntity embodied = citizenEntity(citizenId);
+        if (embodied != null) wardSweep(embodied.getLocation(), embodied);
+        data.addEvent(now + "|WARD_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                + " form=" + form.name() + " until=" + until);
+        save();
+        return (form == VampireChurchMath.WardForm.MANTLE
+                ? "The Mantle of the Dead settles on " + cname + " — spoken by " + rel.name()
+                        + ": the hostile world lets them pass until "
+                : "The Ward of " + rel.name() + " rests on " + cname + " — the hostile world lets them pass until ")
+                + new java.util.Date(until) + ". Offering: " + fmt(amount) + " (paid by you, the officiant)." + depositNote;
+    }
+
+    // ------------------------------------------------------------ NPC officiation (§F14.7, 1.2.12)
+
+    private boolean npcOfficiationNotedOff;
+
+    /** Presence / candidacy at a temple for the NPC pass: located within the rite radius, or unlocated (the shipped convention — the temple stands in for the citizen's location). */
+    private boolean npcAtTemple(NpcsHook.CitizenInfo c, Location templeLoc, double radius) {
+        Location cl = npcs.citizenLocation(c.id());
+        if (cl == null) return true;
+        return cl.getWorld() != null && cl.getWorld().equals(templeLoc.getWorld()) && cl.distance(templeLoc) <= radius;
+    }
+
+    /**
+     * The daily rite pass (§F14.7): when NO PLAYER stands at a
+     * temple, an eligible PRIEST citizen of its faith works its
+     * CITIZEN rites — bestowal at a vampire church, the cure at a
+     * curing church; blessing and ward are NEVER auto-worked (no
+     * demand signal; the ward's 30 minutes cannot meet a daily
+     * cadence). The offering is drawn from the temple faction's
+     * treasury and SPENT, never re-deposited. Every willingness
+     * axis, standing and consent rule that binds a player officiant
+     * binds the priest identically; skipped candidates log nothing.
+     * Runs in runDaily AFTER citizenConfirmationDaily (yesterday's
+     * cured are dispatched first) and BEFORE citizenPilgrimageDaily
+     * — and after driftDaily, so a citizen whose urging crosses 100
+     * this morning IS a bestowal candidate this pass.
+     */
+    private void npcOfficiationDaily(long now) {
+        if (!npcs.available()) return;
+        if (!npcs.injuryReadExposed()) {
+            if (!npcOfficiationNotedOff) {
+                npcOfficiationNotedOff = true;
+                plugin.getLogger().info("§F14.7 NPC officiation is OFF: the ArgutusNpcs build does not expose the citizen injury read (injured())"
+                        + " — Faith will not guess at a priest's fitness. Player officiation is unaffected.");
+            }
+            return;
+        }
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        double presenceRadius = cfg().getDouble("npc-officiation.presence-radius", 48);
+        long sireCooldownDays = cfg().getLong("npc-officiation.sire-cooldown-days", 7);
+        int bestowCap = cfg().getInt("npc-officiation.bestowal-daily-cap", 1);
+        int cureCap = cfg().getInt("npc-officiation.cure-daily-cap", 3);
+        List<NpcsHook.CitizenInfo> census = npcs.citizens();
+        Set<UUID> worked = new HashSet<>();
+        for (Temple temple : data.temples.values()) {
+            Religion rel = religion(temple.religionId());
+            if (rel == null) continue;
+            VampireChurchMath.NpcMode mode = VampireChurchMath.npcMode(rel.founderStamped(), cureStanding(temple));
+            if (mode == VampireChurchMath.NpcMode.IDLE) continue;
+            // Both NPC rites are TEMPLE rites (§F14.3 / §F14.7): the tier gate binds NPC hands
+            // exactly as it binds the player bestowal paths — a SHRINE bestows nothing here.
+            if (!VampireChurchMath.npcRiteTierOk(mode, temple.tier())) continue;
+            Location templeLoc = NpcsHook.parseLocRef(temple.locRef());
+            if (templeLoc == null || templeLoc.getWorld() == null) continue;
+            // Presence, read at the moment THIS temple is processed.
+            List<VampireChurchMath.PresenceSample> samples = new ArrayList<>();
+            for (Player pl : plugin.getServer().getOnlinePlayers()) {
+                if (pl.getWorld() == null) continue;
+                boolean same = pl.getWorld().equals(templeLoc.getWorld());
+                samples.add(new VampireChurchMath.PresenceSample(same,
+                        same ? pl.getLocation().distance(templeLoc) : Double.MAX_VALUE));
+            }
+            if (VampireChurchMath.anyPlayerPresent(samples, presenceRadius)) continue; // a player is here who could serve — the temple stands down
+            // Officiant: the first eligible PRIEST citizen in census order.
+            NpcsHook.CitizenInfo priest = null;
+            for (NpcsHook.CitizenInfo c : census) {
+                if (!c.priest() || !c.alive() || c.injured()) continue;
+                if (!temple.religionId().equals(faithOfNpc(c.id()))) continue;
+                if (!temple.factionId().equals(c.ownerFactionId())) continue;
+                PilgrimState pst = data.pilgrim(PilgrimState.citizenKey(c.id()));
+                if (pst != null && pst.active()) continue; // a priest on the road is not at his altar
+                if (!npcAtTemple(c, templeLoc, radius)) continue;
+                if (mode == VampireChurchMath.NpcMode.BESTOW) {
+                    if (!c.vampire()) continue; // no blood to give
+                    if (!VampireChurchMath.sireCooldownElapsed(
+                            data.npcSireBestowalAt.getOrDefault(c.id(), 0L), now, sireCooldownDays)) continue;
+                }
+                priest = c;
+                break;
+            }
+            if (priest == null) continue;
+            String priestName = priest.name() == null || priest.name().isEmpty() ? priest.id().toString() : priest.name();
+            int cap = mode == VampireChurchMath.NpcMode.BESTOW ? bestowCap : cureCap;
+            int done = 0;
+            for (NpcsHook.CitizenInfo cand : census) {
+                if (done >= cap) break;
+                if (!cand.alive() || worked.contains(cand.id())) continue;
+                if (!temple.factionId().equals(cand.ownerFactionId())) continue;
+                if (!npcAtTemple(cand, templeLoc, radius)) continue;
+                String cname = cand.name() == null || cand.name().isEmpty() ? cand.id().toString() : cand.name();
+                if (mode == VampireChurchMath.NpcMode.BESTOW) {
+                    if (cand.vampire()) continue;
+                    if (citizenBestowalBar(cand.id(), temple) != null) continue; // willingness / blessing / open cure state — read exactly as the player surface reads them
+                    double amount = bestowalAmount();
+                    if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
+                    if (!npcs.setCitizenSubrace(cand.id(), "VAMPIRE")) {
+                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount); // the write failed — the treasury is made whole
+                        continue;
+                    }
+                    addCureDriftStep(cand.id(), rel.id(), 100.0);
+                    data.npcSireBestowalAt.put(priest.id(), now);
+                    data.addEvent(now + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName + " (NPC priest) paid-by=temple-treasury");
+                    worked.add(cand.id());
+                    done++;
+                    break; // the working priest is now on his sire cooldown — this temple's bestowals are done for the pass
+                } else {
+                    if (!cand.vampire()) continue;
+                    String ownFaith = faithOfNpc(cand.id());
+                    Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
+                    if (ownRel != null && CureMath.posture(ownRel.tenets()) == CureMath.Posture.REFUSE) continue; // the shipped citizen-cure willingness rule
+                    double amount = CureMath.cost(baseCureCost(CureMath.TEMPLE), CureMath.posture(rel.tenets()),
+                            cfg().getDouble("cure.mission-multiplier", 0.5));
+                    if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
+                    if (!npcs.setCitizenSubrace(cand.id(), "")) {
+                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount);
+                        continue;
+                    }
+                    addCureDriftStep(cand.id(), rel.id(), 50.0);
+                    markCuredUnconfirmed(PilgrimState.citizenKey(cand.id()), cname,
+                            rel.id(), temple.tier() + " of " + rel.name(), now);
+                    grantCurePrestige(temple, cand.id(), now); // prestige keys on temple faction + patient, never the officiant
+                    data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName
+                            + " (NPC priest) paid-by=temple-treasury (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
+                    worked.add(cand.id());
+                    done++;
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ theater + ledger seams (R51 / §F13.6)
@@ -1952,6 +2793,7 @@ public final class FaithManager {
         String id = parentId + "_heresy_" + (++data.heresySeq);
         Religion h = new Religion(id, parent.name() + " " + epithet, founderType, founderId,
                 parent.tenets(), parent.proselytizing(), System.currentTimeMillis());
+        stampAtFounding(h, founderType, founderId);
         h.setParentId(parentId);
         data.religions.put(id, h);
         data.addEvent(System.currentTimeMillis() + "|HERESY " + h.name() + " (" + id + ") split from " + parentId);
@@ -1998,6 +2840,7 @@ public final class FaithManager {
         prophetDaily(now);
         relapseDaily(now);              // §F13.7 R49 staged relapse
         citizenConfirmationDaily(now);  // §F13.7 citizen confirmation requests (highest priority)
+        npcOfficiationDaily(now);       // §F14.7 the priests work the citizen rites when no player is present
         citizenPilgrimageDaily(now);    // §F13.4 citizen transit/stay/return
         similarityRecheckDaily(now);    // §F13.9 R53 occupied-site divergence re-read
         save();
@@ -2047,6 +2890,7 @@ public final class FaithManager {
     private void driftDaily(long now) {
         if (!npcs.available()) return;
         double templeRate = cfg().getDouble("drift.temple-percent-per-day", 0.15);
+        double urgingRate = cfg().getDouble("drift.urging-percent-per-day", 0.5);
         double missionaryRate = cfg().getDouble("drift.missionary-percent-per-day", 0.02);
         double inspRate = pgDouble("inspiration-percent-per-day", 0.05);
         List<NpcsHook.CitizenInfo> citizens = npcs.citizens();
@@ -2116,9 +2960,21 @@ public final class FaithManager {
                 targetFaith = missionaryFaith;
             }
             if (targetFaith == null || targetFaith.equals(current)) { data.driftProgress.remove(c.id()); continue; }
+            // §F14.6 URGING: when the drift target faith is
+            // founder-stamped AND active, the temple rate is
+            // REPLACED by the urging rate before composing —
+            // selected once per citizen-target, never summed per
+            // temple. Religion-keyed only: the proselytizing flag
+            // is not consulted, a leadership flip does not stop it,
+            // and drift never reads blessing state (a blessed
+            // citizen drifts and converts on schedule; the RITE
+            // still refuses them).
+            Religion targetRel = temples.isEmpty() ? null : data.religions.get(targetFaith);
+            boolean urging = targetRel != null
+                    && VampireChurchMath.urgingApplies(targetRel.founderStamped(), targetRel.active());
             double step = temples.isEmpty()
                     ? FaithCoreMath.dailyDrift(0, false, missionaryRate)
-                    : FaithCoreMath.dailyDrift(templeRate, priest, 0);
+                    : FaithCoreMath.dailyDrift(urging ? urgingRate : templeRate, priest, 0);
             Map<String, List<Double>> inspirationByFaith = inspirationByFactionAndFaith.get(fid);
             if (inspirationByFaith != null) {
                 List<Double> mults = inspirationByFaith.get(targetFaith);

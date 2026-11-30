@@ -27,6 +27,14 @@ public final class RacesHook implements RetryableHook {
     private Object raceManager;
     private Method isVampireMethod, vampireSinceMethod, cureVampireMethod, noteFailedMethod;
     private Method restoreVampireMethod, setBlessingMethod;
+    // §F14 (1.2.12) additive seams — EACH resolved in its own try/catch
+    // like restoreVampire, each degrading alone: no history seam ->
+    // backfill rung 4 falls to the rung-5 fallback; no hasRace -> the
+    // bestowal pre-check is skipped and the seam decides; no
+    // bestowVampire -> bestowal is OFF (console note) with the cure
+    // gates and everything else unaffected.
+    private Method hasHistoryMethod, hasRaceMethod, bestowMethod, lineageTurningMethod, raceNameMethod;
+    private boolean bestowAbsenceNoted;
 
     public RacesHook(Logger logger) { this.logger = logger; }
 
@@ -84,6 +92,22 @@ public final class RacesHook implements RetryableHook {
             // Faith remains the owner — this optional push keeps a Races-side cache honest.
             try { setBlessingMethod = mc.getMethod("setBlessedUntil", UUID.class, long.class); }
             catch (NoSuchMethodException ignored) { setBlessingMethod = null; }
+            // §F14 seams (1.2.12) — additive only, own try/catch each.
+            try { hasHistoryMethod = mc.getMethod("hasVampireHistory", UUID.class); }
+            catch (NoSuchMethodException ignored) { hasHistoryMethod = null; }
+            try { hasRaceMethod = mc.getMethod("hasRace", UUID.class); }
+            catch (NoSuchMethodException ignored) { hasRaceMethod = null; }
+            try { bestowMethod = mc.getMethod("bestowVampire", UUID.class, UUID.class); }
+            catch (NoSuchMethodException ignored) { bestowMethod = null; }
+            try { lineageTurningMethod = mc.getMethod("lineageTurningMillis", UUID.class); }
+            catch (NoSuchMethodException ignored) { lineageTurningMethod = null; }
+            try { raceNameMethod = mc.getMethod("raceName", UUID.class); }
+            catch (NoSuchMethodException ignored) { raceNameMethod = null; }
+            if (bestowMethod == null && !bestowAbsenceNoted) {
+                bestowAbsenceNoted = true;
+                logger.info("ArgutusRaces does not expose bestowVampire(UUID, UUID) - BESTOWAL is OFF "
+                        + "(the §F14 cure gates, blessing law, ward and urging are unaffected).");
+            }
             ok = true;
             resolved = true;
             logger.info("ArgutusRaces hooked - vampire cure rite live.");
@@ -159,6 +183,70 @@ public final class RacesHook implements RetryableHook {
             Object r = restoreVampireMethod.invoke(raceManager, uuid);
             return !(r instanceof Boolean b) || b;
         } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /**
+     * §F14 backfill rung 4: does the person carry a vampire LINEAGE
+     * record (the sire-line history Races keeps, surviving a cure)?
+     * null when the seam is unavailable — the ladder then falls to
+     * the rung-5 fallback; it never guesses.
+     */
+    public Boolean hasVampireHistory(UUID uuid) {
+        if (!resolve() || uuid == null || hasHistoryMethod == null) return null;
+        try {
+            Object r = hasHistoryMethod.invoke(raceManager, uuid);
+            return r instanceof Boolean b ? b : null;
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+    }
+
+    /** §F14 backfill rung 4: the lineage's datable turning instant (epoch millis); 0 when none is datable or the read is unavailable. */
+    public long lineageTurningMillis(UUID uuid) {
+        if (!resolve() || uuid == null || lineageTurningMethod == null) return 0;
+        try {
+            Object r = lineageTurningMethod.invoke(raceManager, uuid);
+            return r instanceof Number n ? n.longValue() : 0;
+        } catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
+
+    /**
+     * §F14 bestowal pre-check (optional): does the recipient carry a
+     * base race at all? null when the seam is unavailable — the
+     * pre-check is then skipped and the bestow seam itself decides.
+     */
+    public Boolean hasRace(UUID uuid) {
+        if (!resolve() || uuid == null || hasRaceMethod == null) return null;
+        try {
+            Object r = hasRaceMethod.invoke(raceManager, uuid);
+            return r instanceof Boolean b ? b : null;
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+    }
+
+    /** True when the Races build exposes the §F14 bestowal seam. False = bestowal OFF, everything else unaffected. */
+    public boolean bestowalSupported() { return resolve() && bestowMethod != null; }
+
+    /**
+     * §F14 BESTOWAL: the Races-side grant door for the temple rite —
+     * the seam refuses (false) for an already-vampire / raceless /
+     * mid-turning / blessed recipient or a sire who cannot pay, and
+     * otherwise pays the sire's costs and grants through the one
+     * door with the officiant recorded as sire. False when the seam
+     * is absent — the caller refunds and reports the rite failed.
+     */
+    public boolean bestowVampire(UUID recipient, UUID sire) {
+        if (!resolve() || recipient == null || sire == null || bestowMethod == null) return false;
+        try {
+            Object r = bestowMethod.invoke(raceManager, recipient, sire);
+            return r instanceof Boolean b && b;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** The recipient's base race display name for the consent disclosure; "" when the read is unavailable (the disclosure then speaks generically). */
+    public String raceDisplayName(UUID uuid) {
+        if (!resolve() || uuid == null || raceNameMethod == null) return "";
+        try {
+            Object r = raceNameMethod.invoke(raceManager, uuid);
+            return r == null ? "" : String.valueOf(r);
+        } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
     }
 
     /** Optional push of the blessing state to a Races-side cache. No-op when unsupported. */

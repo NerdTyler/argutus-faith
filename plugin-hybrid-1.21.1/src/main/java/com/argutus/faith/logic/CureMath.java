@@ -33,6 +33,17 @@ public final class CureMath {
         return CATHEDRAL;
     }
 
+    /**
+     * The ONE tier comparison behind the fixed-tier rite gates: a
+     * temple meets a rite's fixed tier when its rank is at least the
+     * required rank. Every TEMPLE-tier gate (player bestowal quote +
+     * perform, the NPC pass) reads this — nobody inlines a second
+     * copy of the comparison.
+     */
+    public static boolean tierAtLeast(String tier, String requiredTier) {
+        return tierRank(tier) >= tierRank(requiredTier);
+    }
+
     /** SHRINE=1, TEMPLE=2, CATHEDRAL=3; unknown/null = 0. */
     public static int tierRank(String tier) {
         if (tier == null) return 0;

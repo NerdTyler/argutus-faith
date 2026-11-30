@@ -38,9 +38,13 @@ public final class NpcsHook implements RetryableHook {
      * written back through setCitizenSubrace for the citizen cure.
      */
     public record CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state,
-                              String name, String race, String subrace, String entityRef) {
+                              String name, String race, String subrace, String entityRef, boolean injured) {
         public CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state) {
-            this(id, ownerFactionId, role, anchorRef, kind, state, "", "", "", "");
+            this(id, ownerFactionId, role, anchorRef, kind, state, "", "", "", "", false);
+        }
+        public CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state,
+                           String name, String race, String subrace, String entityRef) {
+            this(id, ownerFactionId, role, anchorRef, kind, state, name, race, subrace, entityRef, false);
         }
         /** THE aliveness rule lives in ParityRules.citizenAlive (1.2.5, PD-1/2/3) — this delegates so GUI pickers and manager acts can never drift apart. */
         public boolean alive() { return com.argutus.faith.logic.ParityRules.citizenAlive(state); }
@@ -54,6 +58,8 @@ public final class NpcsHook implements RetryableHook {
     private Method recordsMethod;
     private Method rId, rKind, rRole, rOwnerType, rOwnerId, rAnchor, rState;
     private Method rName, rRace, rSubrace, rEntityRef;
+    /** §F14.7 (1.2.12): the citizen injury read (NPCs §66 record injured()) — OPTIONAL like the other enrichment reads; its ABSENCE is load-bearing (NPC officiation stays OFF — Faith will not guess at a priest's fitness). */
+    private Method rInjured;
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
@@ -123,6 +129,7 @@ public final class NpcsHook implements RetryableHook {
             try { rRace = recClass.getMethod("race"); } catch (NoSuchMethodException ignored) { rRace = null; }
             try { rSubrace = recClass.getMethod("subrace"); } catch (NoSuchMethodException ignored) { rSubrace = null; }
             try { rEntityRef = recClass.getMethod("entityRef"); } catch (NoSuchMethodException ignored) { rEntityRef = null; }
+            try { rInjured = recClass.getMethod("injured"); } catch (NoSuchMethodException ignored) { rInjured = null; }
             resolved = true;
             ok = true;
             logger.info("ArgutusNpcs hooked - citizen faith census live.");
@@ -153,6 +160,22 @@ public final class NpcsHook implements RetryableHook {
         } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
     }
 
+    private static boolean bool(Method m, Object rec) {
+        if (m == null || rec == null) return false;
+        try {
+            Object v = m.invoke(rec);
+            return v instanceof Boolean b && b;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /**
+     * §F14.7: true when the NPCs build EXPOSES the citizen injury
+     * read. NPC officiation requires it — an unexposed read leaves
+     * officiation OFF entirely (the manager logs the note), because
+     * an injured priest must never be guessed fit to officiate.
+     */
+    public boolean injuryReadExposed() { return resolve() && rInjured != null; }
+
     /** All citizen records (CITIZEN kind only), empty when the hook is unavailable. */
     public List<CitizenInfo> citizens() {
         List<CitizenInfo> out = new ArrayList<>();
@@ -174,7 +197,8 @@ public final class NpcsHook implements RetryableHook {
                         String.valueOf(rRole.invoke(rec)),
                         rAnchor != null ? String.valueOf(rAnchor.invoke(rec)) : "",
                         kind, rState != null ? String.valueOf(rState.invoke(rec)) : "ACTIVE",
-                        str(rName, rec), str(rRace, rec), str(rSubrace, rec), str(rEntityRef, rec)));
+                        str(rName, rec), str(rRace, rec), str(rSubrace, rec), str(rEntityRef, rec),
+                        bool(rInjured, rec)));
             }
         } catch (ReflectiveOperationException ignored) {}
         return out;

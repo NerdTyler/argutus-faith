@@ -32,6 +32,20 @@ class CureMathTest {
         assertTrue(CureMath.tierRank("TEMPLE") < CureMath.tierRank("CATHEDRAL"));
     }
 
+    // 1.2.12 audit-fix (LARGE-1): tierAtLeast is the ONE comparison
+    // behind every fixed-TEMPLE-tier gate (player bestowal quote +
+    // perform, the NPC pass) — pin its boundary here.
+    @Test void tierAtLeastMeetsOrExceeds() {
+        assertFalse(CureMath.tierAtLeast("SHRINE", "TEMPLE"));   // below the fixed bestowal tier: refused
+        assertTrue(CureMath.tierAtLeast("TEMPLE", "TEMPLE"));    // exactly at the tier: allowed
+        assertTrue(CureMath.tierAtLeast("CATHEDRAL", "TEMPLE")); // above: allowed
+        assertTrue(CureMath.tierAtLeast("temple", "TEMPLE"));    // case-insensitive, like tierRank
+        assertFalse(CureMath.tierAtLeast("CHAPEL", "TEMPLE"));   // unknown tier ranks 0: refused
+        assertFalse(CureMath.tierAtLeast(null, "TEMPLE"));
+        assertTrue(CureMath.tierAtLeast("SHRINE", "SHRINE"));
+        assertFalse(CureMath.tierAtLeast("TEMPLE", "CATHEDRAL"));
+    }
+
     @Test void postureFromTenets() {
         assertEquals(CureMath.Posture.REFUSE, CureMath.posture(List.of("UNDEATH", "HARVEST")));
         assertEquals(CureMath.Posture.REFUSE, CureMath.posture(List.of("HARVEST", "DEATH")));
