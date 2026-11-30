@@ -42,6 +42,13 @@ public final class RecordFormat {
         lines.add((r.proselytizing() ? "Proselytizing" : "Insular") + " · founded by " + r.founderType());
         lines.add("State: " + r.state());
         if (r.isHeresy()) lines.add("Heresy of " + r.parentId());
+        // §F14.5 (1.2.12): the directory advertises the rites — from
+        // the ONE availability family (VampireChurchMath), religion
+        // level only; the per-temple leader suspension never prints
+        // here, exactly as the cure's does not.
+        CureMath.Posture posture = CureMath.posture(r.tenets());
+        lines.add(VampireChurchMath.religionRitesLine(posture, r.founderStamped()));
+        lines.add(VampireChurchMath.religionBlessingLine(posture, r.founderStamped()));
         return lines;
     }
 
@@ -74,6 +81,13 @@ public final class RecordFormat {
                     + ", relapse stage " + st.relapseStage() + ")");
         if (st.blessingUntil() > now)
             lines.add("Blessed by " + blessingFaithName + " until " + new Date(st.blessingUntil()));
+        // §F14.4 (1.2.12): the ward prints beside the blessing on
+        // every status surface that prints the blessing — the form
+        // is the granting church's, stamped on the record at grant.
+        if (st.wardUntil() > now)
+            lines.add("MANTLE".equals(st.wardForm())
+                    ? "Under the Mantle of the Dead until " + new Date(st.wardUntil())
+                    : "Warded until " + new Date(st.wardUntil()) + " — the hostile world lets you pass");
         if (st.certaintyUntil() > now)
             lines.add("Certainty until " + new Date(st.certaintyUntil())
                     + " (susceptibility ×" + st.certaintyMult() + ")");

@@ -48,6 +48,7 @@ public final class HubFlow {
         if (view == null) return "HUB";
         return switch (view) {
             case "DECLARE", "SEND" -> "PILGRIMAGE";
+            case "WARD" -> "BLESS"; // §F14.4 (1.2.12): the ward section lives off the Bless panel
             case "SEND_DEST" -> "SEND";
             case "SEND_CONFIRM" -> "SEND_DEST";
             case "CURE_CONFIRM" -> "CURE";

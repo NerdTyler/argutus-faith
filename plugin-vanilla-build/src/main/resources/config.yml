@@ -32,6 +32,7 @@ warfare:
 drift:
   temple-percent-per-day: 0.15   # SLOW by design (§F8: %/week scale) — progress points toward conversion
   missionary-percent-per-day: 0.02
+  urging-percent-per-day: 0.5    # §F14.6 URGING: REPLACES the temple rate when the drift target faith is founder-stamped (a vampire church preaches)
 
 prophet:
   daily-chance: 0.03             # ~1 per server per month (§F1)
@@ -92,6 +93,27 @@ pilgrimage:
 blessing:
   offering: 25                   # standard rite offering, paid INTO the temple economy (cure-rite rails)
   days: 30                       # duration; renewable at any temple of a willing faith — renewal resets the clock
+  ward-offering: 25              # §F14.4 the WARD / Mantle of the Dead: the blessing's price posture, its own row (paid INTO the temple treasury)
+  ward-minutes: 30               # §F14.4 ward duration in REAL minutes (a full night, and a margin); renewal refreshes, never stacks
+
+# BESTOWAL (§F14.3) — the vampire church's mirror rite: turning a willing
+# recipient at a temple of a vampire-FOUNDED faith, the officiant standing
+# as sire. Tier is fixed at TEMPLE; the price rides the cure table's
+# MISSION row (cost x mission-multiplier = 50 at the defaults).
+bestowal:
+  cost: 100                      # TEMPLE-tier base, before the mission multiplier
+  mission-multiplier: 0.5
+
+# NPC OFFICIATION (§F14.7) — when NO player stands at a temple (online, in
+# its world, within presence-radius), an eligible PRIEST citizen works its
+# citizen rites: bestowal at a vampire church, the cure at a curing church.
+# Blessing and ward are NEVER auto-worked. The offering is drawn from the
+# temple faction's treasury and SPENT (never re-deposited).
+npc-officiation:
+  presence-radius: 48            # a player within this many blocks of the temple anchor stands the temple down for the pass
+  sire-cooldown-days: 7          # per-priest: days before the same priest may bestow again (the hunger analogue)
+  bestowal-daily-cap: 1          # per temple per daily pass
+  cure-daily-cap: 3              # per temple per daily pass
 
 # Seeded world religions (§F1) — created once, only when the registry is empty.
 seeded-religions:

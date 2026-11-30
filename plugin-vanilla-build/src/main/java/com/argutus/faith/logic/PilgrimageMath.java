@@ -261,4 +261,16 @@ public final class PilgrimageMath {
     public static double transmissionChance(double rolledChance, long blessingUntil, long now) {
         return blessingActive(blessingUntil, now) ? 0.0 : Math.max(0, rolledChance);
     }
+
+    // ------------------------------------------------------------ the ward (§F14.4)
+
+    /** Ward expiry from a grant/renewal instant: renewal RESETS the clock (refresh, never stack). */
+    public static long wardUntil(long now, long minutes) {
+        return now + Math.max(0, minutes) * 60_000L;
+    }
+
+    /** While the ward holds, the hostile world does not trouble the warded (acquisition suppression lives in VampireChurchMath). */
+    public static boolean wardActive(long wardUntil, long now) {
+        return wardUntil > now;
+    }
 }
