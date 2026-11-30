@@ -6,7 +6,9 @@ import java.util.List;
  * Pure logic for the vampire CURE RITE (ArgutusFaith 1.1.0): how old a
  * vampirism is decides which temple tier can lift it, a faith's tenets
  * decide whether it will cure at all (and at what price), and the
- * oldest afflictions carry a chance the rite simply fails. No Bukkit
+ * oldest afflictions carry a chance the rite simply fails. The
+ * rite this math serves is the one whose confirmation interlock
+ * FAITH-SPEC §F13.7 builds on. No Bukkit
  * types — unit-tested (CureMathTest).
  */
 public final class CureMath {
@@ -75,6 +77,23 @@ public final class CureMath {
 
     public static double cost(double baseCost, Posture posture, double missionMultiplier) {
         return posture == null ? baseCost : cost(baseCost, posture.name(), missionMultiplier);
+    }
+
+    /**
+     * Base offering for a rite of the given REQUIRED tier, before the
+     * posture multiplier (1.2.7, GUI-flow L1): SHRINE / TEMPLE /
+     * CATHEDRAL read the three config values; anything unknown prices
+     * as TEMPLE, exactly as the manager's base cost always has. This
+     * is the number the cure confirm screen prints — the quote and
+     * the charge share this one function, so they cannot drift.
+     */
+    public static double baseCost(String requiredTier, double shrine, double temple, double cathedral) {
+        if (requiredTier == null) return temple;
+        return switch (requiredTier.trim().toUpperCase()) {
+            case "SHRINE" -> shrine;
+            case "CATHEDRAL" -> cathedral;
+            default -> temple;
+        };
     }
 
     /** Only CATHEDRAL-tier rites can fail; every lesser tier is certain. */

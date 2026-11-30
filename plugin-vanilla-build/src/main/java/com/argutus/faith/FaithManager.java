@@ -8,7 +8,9 @@ import com.argutus.faith.hook.VaultHook;
 import com.argutus.faith.logic.CureMath;
 import com.argutus.faith.logic.FaithCoreMath;
 import com.argutus.faith.logic.MigrationLogic;
+import com.argutus.faith.logic.ParityRules;
 import com.argutus.faith.logic.PilgrimageMath;
+import com.argutus.faith.logic.RecordFormat;
 import com.argutus.faith.logic.SettlementLogic;
 import com.argutus.faith.logic.SwitchGate;
 import com.argutus.faith.logic.Tenets;
@@ -28,7 +30,9 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -169,6 +173,15 @@ public final class FaithManager {
     public Religion religion(String id) { return id == null ? null : data.religions.get(id); }
     public List<Religion> religions() { return new ArrayList<>(data.religions.values()); }
 
+    /**
+     * The religion-directory field set (1.2.6, full audit FA-01):
+     * ONE provider for the hub Directory lore and /faith list —
+     * RecordFormat.directoryLines, so stance, founder type and
+     * state (a heresy's state included, beside its parentage)
+     * print identically on both legs.
+     */
+    public List<String> directoryLines(Religion r) { return RecordFormat.directoryLines(r); }
+
     public boolean isHolySiteHeldBy(String religionId, UUID factionId) {
         if (religionId == null || factionId == null) return false;
         for (Temple t : data.holySitesOf(religionId))
@@ -255,13 +268,6 @@ public final class FaithManager {
         return s.isEmpty() ? "faith" : s;
     }
 
-    /**
-     * Found a religion. When factionId != null and usePrivilege is set by
-     * the caller after a MigrationLogic.privilegeUsable check, the caller
-     * waives the Vault charge; this method consumes the privilege and
-     * sets the state faith (faith and faction born together, §F9).
-     * Returns the new religion id, or "FAILED: ...".
-     */
     /** Marriage doctrine (Tyler 2026-11-27): plural where the faith's doctrine says so; default monogamous. */
     public boolean marriageDoctrinePlural(String religionId) {
         if (religionId == null) return false;
@@ -272,6 +278,13 @@ public final class FaithManager {
         return cfg().getBoolean("marriage-doctrines." + religionId, false);
     }
 
+    /**
+     * Found a religion. When factionId != null and usePrivilege is set by
+     * the caller after a MigrationLogic.privilegeUsable check, the caller
+     * waives the Vault charge; this method consumes the privilege and
+     * sets the state faith (faith and faction born together, §F9).
+     * Returns the new religion id, or "FAILED: ...".
+     */
     public String foundReligion(String name, List<String> tenets, boolean proselytizing,
                                 String founderType, String founderId, UUID factionId, boolean usePrivilege) {
         if (name == null || name.isBlank()) return "FAILED: name required";
@@ -296,15 +309,33 @@ public final class FaithManager {
         return id;
     }
 
-    /** Fascist Cult of the State (§F10): fixed [Leader, Nation] tenets, id CULT_OF_STATE:<factionId>. */
-    public String foundStateCult(UUID factionId, String factionName) {
+    /**
+     * Fascist Cult of the State (§F10): fixed [Leader, Nation]
+     * tenets, id CULT_OF_STATE:<factionId>. PARITY (1.2.3, audit
+     * V-04): the gate is ParityRules.mayFoundCult — Fascist
+     * government AND the faction leader — enforced HERE so both
+     * legs (the hub button and /faith cult) run it. Pre-1.2.3 the
+     * text leg skipped the Fascist check and this method passed a
+     * null actor into the switch, which skipped the §F9 leader
+     * gate: any member of any government could impose a cult.
+     */
+    public String foundStateCult(UUID factionId, String factionName, UUID actor) {
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
+        String gov = fi == null ? "" : fi.governmentId();
+        boolean leader = fi != null && fi.leader() != null && fi.leader().equals(actor);
+        if (!ParityRules.mayFoundCult(gov, leader)) {
+            if (!SwitchGate.isFascist(gov))
+                return "FAILED: NOT_FASCIST — the Cult of the State belongs to Fascist states only (§F10).";
+            return "FAILED: NOT_LEADER (authority=" + SwitchGate.authorityFor(gov)
+                    + ") — only the faction leader may raise the Cult of the State (§F10).";
+        }
         String id = "CULT_OF_STATE:" + factionId;
         if (!data.religions.containsKey(id)) {
             Religion r = new Religion(id, "Cult of " + (factionName == null ? "the State" : factionName),
                     "NPC", "", Tenets.CULT_TENETS, false, System.currentTimeMillis());
             data.religions.put(id, r);
         }
-        return switchStateFaith(factionId, id, null, "NORMAL");
+        return switchStateFaith(factionId, id, actor, "CULT");
     }
 
     // ------------------------------------------------------------ switching (§F9)
@@ -322,8 +353,24 @@ public final class FaithManager {
     public String switchStateFaith(UUID factionId, String newFaithId, UUID actor, String authority) {
         if (factionId == null) return "FAILED: no faction";
         String target = newFaithId == null ? "" : newFaithId;
-        if (!target.isEmpty() && !data.religions.containsKey(target) && !target.startsWith("CULT_OF_STATE:"))
+        // PARITY (1.2.3, audit V-03): existence is checked for EVERY
+        // id — the pre-1.2.3 CULT_OF_STATE: exemption let any
+        // cult-prefixed string through unchecked. And on the NORMAL
+        // (chosen) path the target must be CHOOSABLE (ParityRules):
+        // the GUI adopt list has always hidden cults and inactive
+        // faiths; the text leg could adopt both. The cult itself is
+        // raised only via foundStateCult (authority CULT); FORCED
+        // settlement switches keep their imposed semantics.
+        if (!target.isEmpty() && !data.religions.containsKey(target))
             return "FAILED: unknown religion " + target;
+        boolean cultRaise = "CULT".equalsIgnoreCase(authority);
+        if (!target.isEmpty() && !"FORCED".equalsIgnoreCase(authority) && !cultRaise) {
+            Religion rel = data.religions.get(target);
+            if (rel != null && !ParityRules.choosable(rel.isCult(), rel.active()))
+                return rel.isCult()
+                        ? "FAILED: a Cult of the State cannot be adopted — it is raised by a Fascist leader, never chosen (§F10)."
+                        : "FAILED: " + target + " is not an active religion.";
+        }
         FactionSettlement s = data.settlementOrCreate(factionId);
         FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
         String gov = fi == null ? "" : fi.governmentId();
@@ -337,11 +384,15 @@ public final class FaithManager {
             Map<String, Integer> counts = citizenFaithCounts(factionId);
             double share = target.isEmpty() ? 0 : FaithCoreMath.sharePercent(counts, target);
             boolean hasTemple = !target.isEmpty() && !data.templesOfFactionAndFaith(factionId, target).isEmpty();
-            long daysSince = s.lastSwitchAt() == 0 ? Long.MAX_VALUE / 86_400_000L : (now - s.lastSwitchAt()) / 86_400_000L;
-            String verdict = SwitchGate.evaluate(new SwitchGate.GateInput(gov, daysSince,
-                    cfg().getInt("switching.cooldown-days", 30), cfg().getInt("switching.fascist-cooldown-days", 14),
-                    isAtWar(factionId), false, privilege, s.freedomLockUntil(), now,
-                    share, hasTemple, target.isEmpty(), cfg().getDouble("switching.presence-percent", 10)));
+            // 1.2.9: the verdict comes from gateVerdict — the ONE
+            // GateInput construction, shared with the §F9 reads
+            // (switchVerdict/cultVerdict) — so execution and the
+            // panels can never drift apart. gateVerdict reads the
+            // settlement null-safe; settlementOrCreate above has
+            // already guaranteed it exists, so every input it
+            // derives (privilege, daysSince, freedom lock) is the
+            // same value this path computed inline before 1.2.9.
+            String verdict = gateVerdict(factionId, fi, target, share, hasTemple);
             if (!"OK".equals(verdict)) return "FAILED: " + verdict;
         }
 
@@ -375,8 +426,9 @@ public final class FaithManager {
         s.setSwitchShockUntil(now + cfg().getLong("switching.shock-days", 14) * 86_400_000L);
         if (privilege) MigrationLogic.consumePrivilege(s, now);
         MigrationLogic.resolvePending(s, target.isEmpty() ? "NONE" : "ADOPT", now);
-        String how = forced ? "FORCED" : (privilege ? "PRIVILEGE" : SwitchGate.authorityFor(gov).name()
-                + (SwitchGate.isVoteGovernment(gov) ? " (vote passed — v1 leader-confirmed, §F12)" : ""));
+        String how = forced ? "FORCED" : (cultRaise ? "CULT (§F10)"
+                : (privilege ? "PRIVILEGE" : SwitchGate.authorityFor(gov).name()
+                + (SwitchGate.isVoteGovernment(gov) ? " (vote passed — v1 leader-confirmed, §F12)" : "")));
         s.addHistory(now + "|SWITCH " + (oldFaith.isEmpty() ? "<none>" : oldFaith) + " -> "
                 + (target.isEmpty() ? "<none>" : target) + " via " + how);
         if (remnant) {
@@ -401,6 +453,133 @@ public final class FaithManager {
             save();
         }
         return r;
+    }
+
+    // ------------------------------------------------------------ §F9 gate reads (1.2.7, GUI-flow S2)
+    // The Settlement panel SIGNPOSTS the switch gate before the
+    // click instead of letting the player discover it from a refusal:
+    // these are read-only views over gateVerdict — and since 1.2.9
+    // switchStateFaith's execution gate calls that same method, so
+    // there is exactly one GateInput construction and the panel can
+    // never promise what the manager would refuse.
+
+    /** True when the actor leads the faction (the §F9 authority the switch demands). */
+    public boolean isFactionLeader(UUID factionId, UUID actor) {
+        if (factionId == null || actor == null || !factions.available()) return false;
+        var fi = factions.byId(factionId);
+        return fi != null && fi.leader() != null && fi.leader().equals(actor);
+    }
+
+    /** Percent of the faction's citizens holding the faith (the §F9 presence share). */
+    public double presenceShareOf(UUID factionId, String faithId) {
+        if (factionId == null || faithId == null || faithId.isEmpty()) return 0;
+        return FaithCoreMath.sharePercent(citizenFaithCounts(factionId), faithId);
+    }
+
+    /** True when a temple of the faith stands registered to the faction (§F9 presence by temple). */
+    public boolean hasTempleOfFaith(UUID factionId, String faithId) {
+        return factionId != null && faithId != null && !faithId.isEmpty()
+                && !data.templesOfFactionAndFaith(factionId, faithId).isEmpty();
+    }
+
+    /**
+     * The §F9 verdict for a prospective switch, WITHOUT performing
+     * it: "NOT_LEADER" when the actor does not lead, otherwise the
+     * SwitchGate verdict ("OK", "COOLDOWN", "WARTIME",
+     * "FREEDOM_LOCKED", "NO_PRESENCE") computed on the same inputs
+     * switchStateFaith's NORMAL path uses.
+     */
+    public String switchVerdict(UUID factionId, String targetFaithId, UUID actor) {
+        if (factionId == null) return "NO_FACTION";
+        String target = targetFaithId == null ? "" : targetFaithId;
+        if (!target.isEmpty() && !data.religions.containsKey(target)) return "UNKNOWN_RELIGION";
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
+        if (actor != null && fi != null && fi.leader() != null && !fi.leader().equals(actor))
+            return "NOT_LEADER";
+        Map<String, Integer> counts = citizenFaithCounts(factionId);
+        double share = target.isEmpty() ? 0 : FaithCoreMath.sharePercent(counts, target);
+        boolean hasTemple = !target.isEmpty() && !data.templesOfFactionAndFaith(factionId, target).isEmpty();
+        return gateVerdict(factionId, fi, target, share, hasTemple);
+    }
+
+    /**
+     * The §F9 verdict for raising the Cult of the State, WITHOUT
+     * performing it (1.2.8, GUI-flow re-audit NEW-2). foundStateCult
+     * is NOT a gate-free path: past its Fascist + leader check
+     * (ParityRules.mayFoundCult, mirrored here with the same
+     * NOT_FASCIST / NOT_LEADER split) it lands in switchStateFaith
+     * with authority CULT — not FORCED — so the §F9 SwitchGate runs
+     * in full (cooldown, wartime ban, freedom lock, presence). The
+     * 1.2.7 Settlement Confirm screen judged CULT on fascist +
+     * leader alone and could print READY for a switch the gate
+     * then refused at the confirming click; this read exists so
+     * the screen's verdict IS the execution verdict, as ADOPT and
+     * DECLARE_NONE already had through switchVerdict.
+     */
+    public String cultVerdict(UUID factionId, UUID actor) {
+        if (factionId == null) return "NO_FACTION";
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
+        String gov = fi == null ? "" : fi.governmentId();
+        boolean leader = fi != null && fi.leader() != null && fi.leader().equals(actor);
+        if (!ParityRules.mayFoundCult(gov, leader))
+            return SwitchGate.isFascist(gov) ? "NOT_LEADER" : "NOT_FASCIST";
+        String cultId = "CULT_OF_STATE:" + factionId;
+        if (data.religions.containsKey(cultId)) return switchVerdict(factionId, cultId, actor);
+        // foundStateCult creates the cult's record immediately
+        // before the switch runs, so a not-yet-raised cult has,
+        // exactly, zero citizen adherents and no registered temple
+        // — the gate is evaluated on those inputs.
+        return gateVerdict(factionId, fi, cultId, 0, false);
+    }
+
+    /** One §F9 gate read for a single switch target: presence share, temple presence, verdict. */
+    public record GateRead(double share, boolean hasTemple, String verdict) {}
+
+    /**
+     * The §F9 gate reads for MANY switch targets of one faction,
+     * computed from ONE citizen census and ONE temple pass (1.2.11,
+     * code-quality pass). The Settlement panel's adopt row needs
+     * the share, the temple presence and the verdict for every
+     * faith on the page; the per-row reads (presenceShareOf +
+     * hasTempleOfFaith + switchVerdict) each re-ran the full
+     * census, so an 18-row page cost 36 censuses. Every verdict
+     * here is gateVerdict's own output over the same inputs
+     * switchVerdict computes, behind the same NOT_LEADER
+     * pre-check — the batch can never promise what the single
+     * read would refuse. Unknown / empty targets are simply
+     * absent from the result (UNKNOWN_RELIGION stays the single
+     * read's business; panel rows are known religions).
+     */
+    public Map<String, GateRead> gateReads(UUID factionId, UUID actor, Collection<String> targetFaithIds) {
+        Map<String, GateRead> out = new LinkedHashMap<>();
+        if (factionId == null || targetFaithIds == null) return out;
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
+        boolean notLeader = actor != null && fi != null && fi.leader() != null && !fi.leader().equals(actor);
+        Map<String, Integer> counts = citizenFaithCounts(factionId);
+        Set<String> templeFaiths = new HashSet<>();
+        for (Temple t : data.templesOfFaction(factionId)) templeFaiths.add(t.religionId());
+        for (String target : targetFaithIds) {
+            if (target == null || target.isEmpty() || !data.religions.containsKey(target)) continue;
+            double share = FaithCoreMath.sharePercent(counts, target);
+            boolean hasTemple = templeFaiths.contains(target);
+            String verdict = notLeader ? "NOT_LEADER" : gateVerdict(factionId, fi, target, share, hasTemple);
+            out.put(target, new GateRead(share, hasTemple, verdict));
+        }
+        return out;
+    }
+
+    /** SwitchGate.evaluate over the settlement's live state — the ONE §F9 gate computation: the verdict reads (switchVerdict/cultVerdict) and, since 1.2.9, switchStateFaith's execution gate all call this. */
+    private String gateVerdict(UUID factionId, FactionsHook.FactionInfo fi, String target, double share, boolean hasTemple) {
+        FactionSettlement s = data.settlement(factionId);
+        String gov = fi == null ? "" : fi.governmentId();
+        boolean privilege = s != null && MigrationLogic.privilegeUsable(s, gov);
+        long now = System.currentTimeMillis();
+        long lastSwitch = s == null ? 0 : s.lastSwitchAt();
+        long daysSince = lastSwitch == 0 ? Long.MAX_VALUE / 86_400_000L : (now - lastSwitch) / 86_400_000L;
+        return SwitchGate.evaluate(new SwitchGate.GateInput(gov, daysSince,
+                cfg().getInt("switching.cooldown-days", 30), cfg().getInt("switching.fascist-cooldown-days", 14),
+                isAtWar(factionId), false, privilege, s == null ? 0 : s.freedomLockUntil(), now,
+                share, hasTemple, target.isEmpty(), cfg().getDouble("switching.presence-percent", 10)));
     }
 
     // ------------------------------------------------------------ settlements (§F11.4)
@@ -474,8 +653,16 @@ public final class FaithManager {
      * First TEMPLE-tier registration of a religion and every CATHEDRAL
      * auto-register as holy sites (§F11.1). Cost is charged by the caller
      * (GUI) — treasury or player — this method is the registry write.
+     * PARITY (1.2.3, audit V-06): returns null WITHOUT writing when the
+     * tier is not a real tier (ParityRules.validTempleTier) or the
+     * religion does not exist — the pre-1.2.3 path registered a temple
+     * of a nonexistent faith at the default TEMPLE price. Callers
+     * validate before charging (the hub does), so a refusal here is a
+     * backstop, never a charge.
      */
     public Temple registerTemple(String religionId, UUID factionId, String locRef, String tier) {
+        if (!ParityRules.validTempleTier(tier)) return null;
+        if (religionId == null || !data.religions.containsKey(religionId)) return null;
         Temple t = new Temple(UUID.randomUUID(), religionId, factionId, locRef, tier.toUpperCase());
         boolean firstTempleTier = "TEMPLE".equals(t.tier())
                 && data.templesOfFaith(religionId).stream().noneMatch(x -> "TEMPLE".equals(x.tier()));
@@ -525,12 +712,33 @@ public final class FaithManager {
         return nearestTemple(loc, cfg().getDouble("cure.temple-radius", 16));
     }
 
+    /**
+     * PARITY (1.2.3, audit V-10/V-11): the rite envelope lives HERE,
+     * once, so the GUI and text legs cannot drift apart again. The
+     * GUI pages used to pre-gate on a temple near the OFFICIANT and
+     * enumerate only their own 32-block candidate lists, while the
+     * text leg resolved any name server-wide and the manager checked
+     * only the recipient's temple. THE RULE (one, both legs): the
+     * rite is performed AT a temple — the recipient must be near
+     * one (checked in each rite method) AND the officiant must
+     * stand near one. Candidate listings in both legs are the same
+     * cureCandidates enumeration; eligibility is this envelope.
+     * Returns the refusal line, or null when the officiant stands
+     * at a temple.
+     */
+    private String officiantTempleRefusal(Player officiant, double radius) {
+        if (officiant == null || nearestTemple(officiant.getLocation(), radius) != null) return null;
+        return "FAILED: the officiant must stand at a registered temple to perform the rite (within "
+                + (int) radius + " blocks).";
+    }
+
     private double baseCureCost(String requiredTier) {
-        return switch (requiredTier) {
-            case "SHRINE" -> cfg().getDouble("cure.cost.shrine", 25);
-            case "CATHEDRAL" -> cfg().getDouble("cure.cost.cathedral", 400);
-            default -> cfg().getDouble("cure.cost.temple", 100);
-        };
+        // 1.2.7: the tier->base table lives in CureMath.baseCost so
+        // the cure QUOTE (confirm screen) and the CHARGE share it.
+        return CureMath.baseCost(requiredTier,
+                cfg().getDouble("cure.cost.shrine", 25),
+                cfg().getDouble("cure.cost.temple", 100),
+                cfg().getDouble("cure.cost.cathedral", 400));
     }
 
     /**
@@ -627,6 +835,8 @@ public final class FaithManager {
         Temple temple = nearestTemple(patient.getLocation(), radius);
         if (temple == null) return "FAILED: no temple is near " + patient.getName()
                 + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
         if (!races.isVampire(patient.getUniqueId()))
             return "FAILED: " + patient.getName() + " is not a vampire.";
         long now = System.currentTimeMillis();
@@ -687,6 +897,24 @@ public final class FaithManager {
     }
 
     /**
+     * THE citizen-aliveness refusal (pre-deploy audit PD-1/PD-2/
+     * PD-3): the GUI pickers have always enumerated only LIVING
+     * citizens (ParityRules.citizenAlive — state not DEAD/QUIT),
+     * but the manager acts never checked, so by text a DEAD or
+     * QUIT citizen could be cured, blessed, or dispatched on
+     * pilgrimage. The refusal now lives HERE, once, and every
+     * citizen act — performCureOnCitizen, performBlessingOnCitizen,
+     * citizenSendGate, sendCitizenPilgrimage — refuses through it.
+     * Returns null when the citizen may be acted on.
+     */
+    private String citizenAliveRefusal(NpcsHook.CitizenInfo c, String cname) {
+        if (c == null || c.alive()) return null;
+        return "DEAD".equals(c.state())
+                ? "FAILED: " + cname + " is dead — the dead cannot be cured, blessed, or sent on pilgrimage."
+                : "FAILED: " + cname + " has quit the faction — one who has quit cannot be cured, blessed, or sent on pilgrimage.";
+    }
+
+    /**
      * The cure rite for an NPC citizen patient. Design choices (1.1.0):
      * citizens have no recorded vampire-onset, so they are treated as
      * ESTABLISHED — a TEMPLE-tier rite is always required — and there is
@@ -701,6 +929,8 @@ public final class FaithManager {
         NpcsHook.CitizenInfo citizen = npcs.citizenById(citizenId);
         if (citizen == null) return "FAILED: no such citizen.";
         String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
+        String aliveRefusal = citizenAliveRefusal(citizen, cname); // PD-1: the dead/quit cannot be cured (both legs)
+        if (aliveRefusal != null) return aliveRefusal;
         if (!citizen.vampire())
             return "FAILED: " + cname + " is not a vampire (or the citizen record carries no subrace).";
         double radius = cfg().getDouble("cure.temple-radius", 16);
@@ -709,6 +939,8 @@ public final class FaithManager {
         Temple temple = nearestTemple(patientLoc, radius);
         if (temple == null) return "FAILED: no temple is near " + cname
                 + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
         String required = CureMath.TEMPLE; // citizens: established age, TEMPLE tier (see javadoc)
         if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
             return "FAILED: a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").";
@@ -759,6 +991,96 @@ public final class FaithManager {
                 + depositNote + " The cure is PROVISIONAL until the confirmation pilgrimage is walked (§F13.7).";
     }
 
+    // ------------------------------------------------------------ cure quotes (1.2.7, GUI-flow L1)
+    // The Cure panel and its confirm screen must print the EXACT
+    // offering before any money moves. A quote replays the
+    // pre-charge gates of performCure / performCureOnCitizen —
+    // temple, tier sufficiency, posture, priest presence — and
+    // computes the amount through the same CureMath.cost +
+    // baseCureCost the rite charges, so the printed figure IS the
+    // charged figure. refusal != null means the rite cannot be
+    // performed (and why); the balance check itself stays at
+    // perform time, where the manager re-runs every gate anyway.
+
+    /** A cure quote: refusal (null when performable), the exact offering, the rite's shape, and who pays. */
+    public record CureQuote(String refusal, double amount, String requiredTier, String templeTier,
+                            String faithName, boolean officiantPays) {
+        static CureQuote refused(String why) { return new CureQuote(why, 0, "", "", "", false); }
+    }
+
+    /** Quote for curing a PLAYER patient (the patient pays), mirroring performCure's pre-charge gates. */
+    public CureQuote cureQuote(Player officiant, Player patient) {
+        if (officiant == null || patient == null) return CureQuote.refused("an officiant and a patient are required.");
+        if (!races.available()) return CureQuote.refused("the cure rite is unavailable — ArgutusRaces is not present.");
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Temple temple = nearestTemple(patient.getLocation(), radius);
+        if (temple == null) return CureQuote.refused("no temple is near " + patient.getName()
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).");
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return CureQuote.refused(offRefusal.replaceFirst("^FAILED: ", ""));
+        if (!races.isVampire(patient.getUniqueId()))
+            return CureQuote.refused(patient.getName() + " is not a vampire.");
+        long now = System.currentTimeMillis();
+        long since = races.vampireSinceMillis(patient.getUniqueId());
+        long age = since > 0 ? now - since : now;
+        String required = CureMath.tierForAge(age,
+                cfg().getLong("cure.fresh-days", 1) * 86_400_000L,
+                cfg().getLong("cure.established-days", 30) * 86_400_000L);
+        if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
+            return CureQuote.refused("this vampirism is too old — it requires a " + required
+                    + " (this is a " + temple.tier() + ").");
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
+        CureMath.Posture posture = CureMath.posture(rel.tenets());
+        if (posture == CureMath.Posture.REFUSE)
+            return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return CureQuote.refused("no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.");
+        double amount = CureMath.cost(baseCureCost(required), posture,
+                cfg().getDouble("cure.mission-multiplier", 0.5));
+        return new CureQuote(null, amount, required, temple.tier(), rel.name(), false);
+    }
+
+    /** Quote for curing a CITIZEN patient (the officiant pays), mirroring performCureOnCitizen's pre-charge gates. */
+    public CureQuote cureQuoteCitizen(Player officiant, UUID citizenId) {
+        if (officiant == null || citizenId == null) return CureQuote.refused("an officiant and a citizen are required.");
+        if (!npcs.available()) return CureQuote.refused("citizen cure is unavailable — ArgutusNpcs is not present.");
+        NpcsHook.CitizenInfo citizen = npcs.citizenById(citizenId);
+        if (citizen == null) return CureQuote.refused("no such citizen.");
+        String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
+        String aliveRefusal = citizenAliveRefusal(citizen, cname);
+        if (aliveRefusal != null) return CureQuote.refused(aliveRefusal.replaceFirst("^FAILED: ", ""));
+        if (!citizen.vampire())
+            return CureQuote.refused(cname + " is not a vampire (or the citizen record carries no subrace).");
+        double radius = cfg().getDouble("cure.temple-radius", 16);
+        Location patientLoc = npcs.citizenLocation(citizenId);
+        if (patientLoc == null) patientLoc = officiant.getLocation();
+        Temple temple = nearestTemple(patientLoc, radius);
+        if (temple == null) return CureQuote.refused("no temple is near " + cname
+                + " — the rite must be performed at a temple (within " + (int) radius + " blocks).");
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return CureQuote.refused(offRefusal.replaceFirst("^FAILED: ", ""));
+        String required = CureMath.TEMPLE; // citizens: established age, TEMPLE tier (as performCureOnCitizen)
+        if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
+            return CureQuote.refused("a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").");
+        Religion rel = religion(temple.religionId());
+        if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
+        CureMath.Posture posture = CureMath.posture(rel.tenets());
+        if (posture == CureMath.Posture.REFUSE)
+            return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
+        String ownFaith = faithOfNpc(citizenId);
+        Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
+        if (ownRel != null && CureMath.posture(ownRel.tenets()) == CureMath.Posture.REFUSE)
+            return CureQuote.refused(cname + " refuses the rite — their own faith (" + ownRel.name() + ") embraces the condition.");
+        if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
+            return CureQuote.refused("no priest of this faith is present — the officiant's faction must hold "
+                    + rel.name() + " as its state faith, or a priest citizen of the faith must attend.");
+        double amount = CureMath.cost(baseCureCost(required), posture,
+                cfg().getDouble("cure.mission-multiplier", 0.5));
+        return new CureQuote(null, amount, required, temple.tier(), rel.name(), true);
+    }
+
     // ------------------------------------------------------------ affiliation (§F6)
 
     /** A player's declared faith (§F6: voluntary, self-declared), "" when none. */
@@ -776,6 +1098,18 @@ public final class FaithManager {
         if (p == null) return "FAILED: no player";
         String target = religionId == null ? "" : religionId;
         if (!target.isEmpty() && !data.religions.containsKey(target)) return "FAILED: unknown religion " + target;
+        // PARITY (1.2.3, audit V-12): a declared faith must be
+        // CHOOSABLE (ParityRules) — the GUI Declare page has always
+        // hidden cults and inactive faiths; the text leg could
+        // declare either. A cult is a state imposition, not a §F6
+        // affiliation; an inactive faith is closed.
+        if (!target.isEmpty()) {
+            Religion rel = data.religions.get(target);
+            if (rel != null && !ParityRules.choosable(rel.isCult(), rel.active()))
+                return rel.isCult()
+                        ? "FAILED: a Cult of the State is a state imposition, not a declared faith (§F6)."
+                        : "FAILED: " + target + " is not an active religion.";
+        }
         String old = playerFaithOf(p.getUniqueId());
         if (target.equals(old)) return "OK: your faith is already " + (target.isEmpty() ? "<none>" : religionName(target));
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(p.getUniqueId()));
@@ -809,7 +1143,12 @@ public final class FaithManager {
         return data.relicTemples.getOrDefault(t.id(), "");
     }
 
-    public boolean hasRelic(Temple t) { return !relicFaithAt(t).isEmpty() && relicFaithAt(t).equals(t.religionId()); }
+    public boolean hasRelic(Temple t) {
+        // 1.2.11: relicFaithAt probes the Artifacts hook reflectively —
+        // ask ONCE (destinationsFor calls this per temple).
+        String relicFaith = relicFaithAt(t);
+        return !relicFaith.isEmpty() && relicFaith.equals(t.religionId());
+    }
 
     /** §F13.9 similarity test between two faiths (schism kinship OR tenet overlap of the smaller set). */
     public boolean similarFaiths(String a, String b) {
@@ -842,6 +1181,23 @@ public final class FaithManager {
     }
 
     public PilgrimState pilgrimState(String key) { return data.pilgrim(key); }
+
+    /**
+     * The pilgrim record field set (1.2.6, full audit FA-03): ONE
+     * provider for the hub Pilgrimage page's record item and
+     * /faith pilgrimage record — RecordFormat.pilgrimRecordLines
+     * over this manager's name resolution (declared faith as name
+     * AND id; the blessing's faith named), so the cure state, the
+     * certainty multiplier and every other field print
+     * identically on both legs.
+     */
+    public List<String> pilgrimRecordLines(UUID playerId) {
+        String faith = playerFaithOf(playerId);
+        PilgrimState st = pilgrimState(PilgrimState.playerKey(playerId));
+        String declared = faith.isEmpty() ? "<none>" : religionName(faith) + " (" + faith + ")";
+        String blessingFaithName = st == null ? "" : religionName(st.blessingFaith());
+        return RecordFormat.pilgrimRecordLines(st, declared, blessingFaithName, System.currentTimeMillis());
+    }
 
     /** Nearest temple of the given faith to a location within the pilgrimage temple radius (the home altar). */
     public Temple nearestTempleOfFaith(Location loc, String faithId) {
@@ -1120,16 +1476,75 @@ public final class FaithManager {
     }
 
     /**
+     * The dispatchable-citizen set (1.2.6, full audit FA-05): a
+     * faction's living, faith-holding, not-on-the-road citizens —
+     * ParityRules.sendableCitizen over the NPCs census. ONE
+     * enumeration for the hub's Send picker and the /faith
+     * pilgrimage send tab completion; pre-1.2.6 the picker lived
+     * in the hub alone while completion offered every citizen on
+     * the server, most of whom the dispatch gate must refuse.
+     */
+    public List<NpcsHook.CitizenInfo> sendableCitizens(UUID factionId) {
+        List<NpcsHook.CitizenInfo> out = new ArrayList<>();
+        if (factionId == null || !npcs.available()) return out;
+        for (var c : npcs.citizens()) {
+            PilgrimState st = pilgrimState(PilgrimState.citizenKey(c.id()));
+            if (ParityRules.sendableCitizen(c.alive(), c.ownerFactionId(), factionId,
+                    !faithOfNpc(c.id()).isEmpty(), st != null && st.active()))
+                out.add(c);
+        }
+        return out;
+    }
+
+    /**
+     * The §F13.10 dispatch gate, shared by BOTH caller surfaces —
+     * /faith pilgrimage send and the hub's Send-a-Citizen flow call
+     * this exact method before sendCitizenPilgrimage (INTERFACE
+     * LAW: one gate, both legs; audit V-14 — pre-1.2.3 the text
+     * caller enforced nothing, so under the default LEADER policy
+     * any player could dispatch any faction's citizens). The rule
+     * is ParityRules.maySendCitizen over live state; the manager
+     * itself still refuses CLOSED and owns the §F13.4 caps, and
+     * the §F13.7 auto-grant path (citizenConfirmationDaily) calls
+     * sendCitizenPilgrimage directly — it is the faction's own
+     * standing order, not a player surface. Returns null when the
+     * dispatch may proceed, else the refusal line.
+     */
+    public String citizenSendGate(Player sender, UUID citizenId) {
+        if (sender == null || citizenId == null) return "FAILED: a sender and a citizen are required.";
+        if (!npcs.available()) return "FAILED: ArgutusNpcs is not present.";
+        NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
+        if (c == null) return "FAILED: no such citizen.";
+        String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        String aliveRefusal = citizenAliveRefusal(c, cname); // PD-3: the dead/quit cannot be dispatched (both legs call this gate)
+        if (aliveRefusal != null) return aliveRefusal;
+        UUID citizenFaction = c.ownerFactionId();
+        FactionsHook.FactionInfo f = factions.available() ? factions.factionOf(sender.getUniqueId()) : null;
+        boolean sameFaction = citizenFaction != null && f != null && citizenFaction.equals(f.id());
+        boolean leader = f != null && f.leader() != null && f.leader().equals(sender.getUniqueId());
+        String policy = citizenPolicy(citizenFaction);
+        if (ParityRules.maySendCitizen(policy, sameFaction, leader)) return null;
+        if (!sameFaction)
+            return "FAILED: " + cname + " is not your faction's citizen — a faction sends only its own (§F13.10).";
+        if ("CLOSED".equals(policy))
+            return "FAILED: your faction's citizen-pilgrimage policy is CLOSED (§F13.10).";
+        return "FAILED: your faction's citizen-pilgrimage policy is LEADER — only the faction leader may send a citizen on pilgrimage (§F13.10).";
+    }
+
+    /**
      * Send a citizen on pilgrimage (the grant act — §F13.4's request
      * family is granted here until the /npc requests surface carries
      * the Faith request kind; the Director/faction-policy gate is
-     * enforced by the caller surface). Caps enforced (§F13.4).
+     * enforced by the caller surface via citizenSendGate — both
+     * player surfaces call it, §F13.10). Caps enforced (§F13.4).
      */
     public String sendCitizenPilgrimage(UUID citizenId, Temple dest, Temple dest2) {
         if (!npcs.available()) return "FAILED: ArgutusNpcs is not present.";
         NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
         if (c == null) return "FAILED: no such citizen.";
         String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        String aliveRefusal = citizenAliveRefusal(c, cname); // PD-3: the act itself refuses too — the §F13.7 auto-grant path calls this directly
+        if (aliveRefusal != null) return aliveRefusal;
         String faith = faithOfNpc(citizenId);
         if (faith.isEmpty()) return "FAILED: " + cname + " has no faith — the faithless cannot pilgrimage.";
         if (c.ownerFactionId() == null) return "FAILED: " + cname + " belongs to no faction.";
@@ -1225,6 +1640,12 @@ public final class FaithManager {
     /** §F13.7: a cured citizen's confirmation request is the family's highest priority — auto-granted on the daily cycle unless policy is CLOSED. */
     private void citizenConfirmationDaily(long now) {
         if (!npcs.available()) return;
+        // 1.2.11: destinationsFor scans every temple (and probes the
+        // relic hook per temple) — resolve it ONCE per curing faith
+        // for the whole pass instead of once per unconfirmed citizen.
+        // Temple/relic state cannot change during this pass, so the
+        // cached lists are the same lists each call would rebuild.
+        Map<String, List<Temple>> destinationsByFaith = new HashMap<>();
         for (PilgrimState st : new ArrayList<>(data.pilgrims.values())) {
             if (!st.citizen() || !"UNCONFIRMED".equals(st.cureState()) || st.confirmationLapsed() || st.active()) continue;
             UUID cid = st.personId(); if (cid == null) continue;
@@ -1232,10 +1653,10 @@ public final class FaithManager {
             if (c == null || c.ownerFactionId() == null) continue;
             if ("CLOSED".equals(citizenPolicy(c.ownerFactionId()))) continue;
             // Destination: any eligible site of the curing faith meeting the distance rule from a home temple.
-            Temple home = null;
-            for (Temple t : data.templesOfFactionAndFaith(c.ownerFactionId(), st.cureFaith())) if (home == null) home = t;
+            List<Temple> homeTemples = data.templesOfFactionAndFaith(c.ownerFactionId(), st.cureFaith());
+            Temple home = homeTemples.isEmpty() ? null : homeTemples.get(0);
             if (home == null) continue;
-            for (Temple dest : destinationsFor(st.cureFaith())) {
+            for (Temple dest : destinationsByFaith.computeIfAbsent(st.cureFaith(), this::destinationsFor)) {
                 if (validateDestination(home, dest, st.cureFaith(), null) == null) {
                     sendCitizenPilgrimage(cid, dest, null);
                     break;
@@ -1382,6 +1803,8 @@ public final class FaithManager {
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Temple temple = nearestTemple(recipient.getLocation(), radius);
         if (temple == null) return "FAILED: no temple is near " + recipient.getName() + " — the blessing is given at a temple.";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
         if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
@@ -1416,11 +1839,15 @@ public final class FaithManager {
         NpcsHook.CitizenInfo c = npcs.citizenById(citizenId);
         if (c == null) return "FAILED: no such citizen.";
         String cname = c.name() == null || c.name().isEmpty() ? citizenId.toString() : c.name();
+        String aliveRefusal = citizenAliveRefusal(c, cname); // PD-2: the dead/quit cannot be blessed (both legs)
+        if (aliveRefusal != null) return aliveRefusal;
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Location loc = npcs.citizenLocation(citizenId);
         if (loc == null) loc = officiant.getLocation();
         Temple temple = nearestTemple(loc, radius);
         if (temple == null) return "FAILED: no temple is near " + cname + " — the blessing is given at a temple.";
+        String offRefusal = officiantTempleRefusal(officiant, radius);
+        if (offRefusal != null) return offRefusal;
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
         if (CureMath.posture(rel.tenets()) == CureMath.Posture.REFUSE)
@@ -1621,6 +2048,7 @@ public final class FaithManager {
         if (!npcs.available()) return;
         double templeRate = cfg().getDouble("drift.temple-percent-per-day", 0.15);
         double missionaryRate = cfg().getDouble("drift.missionary-percent-per-day", 0.02);
+        double inspRate = pgDouble("inspiration-percent-per-day", 0.05);
         List<NpcsHook.CitizenInfo> citizens = npcs.citizens();
         // Largest proselytizing faith (missionary target).
         Map<String, Integer> global = new HashMap<>();
@@ -1631,19 +2059,59 @@ public final class FaithManager {
             Religion r = data.religions.get(e.getKey());
             if (r != null && r.proselytizing() && r.active() && e.getValue() > best) { best = e.getValue(); missionaryFaith = e.getKey(); }
         }
-        Map<UUID, Boolean> factionHasPriestOf = new HashMap<>(); // key: faction — priest presence per temple faith checked inline
+        // 1.2.11 (code-quality pass): the three per-citizen rescans
+        // below are now indexes built ONCE for the whole pass. The
+        // pre-1.2.11 loop re-scanned every temple per citizen
+        // (templesOfFaction), every citizen per citizen for the
+        // priest check, and every pilgrim per citizen for the
+        // §F13.6 inspiration term — calling the reflective
+        // factions.factionOf() up to twice per pilgrim per citizen.
+        // The indexes preserve every judgement exactly: temple
+        // lists keep registry order (the drift target is still the
+        // faction's FIRST temple), the priest set is built from the
+        // same census with the same (unfiltered) membership rule,
+        // and inspiration multipliers stay grouped per
+        // (faction, faith) in pilgrim-registry order and are
+        // applied sequentially, so the dailyDrift arithmetic —
+        // rounding included — is bit-identical.
+        Map<UUID, List<Temple>> templesByFaction = new HashMap<>();
+        for (Temple t : data.temples.values())
+            templesByFaction.computeIfAbsent(t.factionId(), k -> new ArrayList<>()).add(t);
+        Map<UUID, Set<String>> priestFaithsByFaction = new HashMap<>();
+        for (NpcsHook.CitizenInfo other : citizens) {
+            if (!other.priest() || other.ownerFactionId() == null) continue;
+            priestFaithsByFaction.computeIfAbsent(other.ownerFactionId(), k -> new HashSet<>())
+                    .add(data.citizenFaith.getOrDefault(other.id(), ""));
+        }
+        // §F13.6 returned-pilgrim term (fifth FaithMath input): a pilgrim of the
+        // TARGET faith recently returned to this faction strengthens the drift —
+        // household/crew scope approximated by faction scope (NPCs owns households).
+        // A pilgrim inspires its home faction AND, for player pilgrims, the
+        // faction they currently stand in — the two factions the pre-1.2.11
+        // per-citizen test could match — resolved ONCE per pilgrim here.
+        Map<UUID, Map<String, List<Double>>> inspirationByFactionAndFaith = new HashMap<>();
+        for (PilgrimState ps : data.pilgrims.values()) {
+            if (ps.inspirationUntil() <= now) continue;
+            Set<UUID> inspiredFactions = new HashSet<>();
+            if (ps.homeFactionId() != null) inspiredFactions.add(ps.homeFactionId());
+            if (!ps.citizen() && ps.personId() != null && factions.available()) {
+                FactionsHook.FactionInfo current = factions.factionOf(ps.personId());
+                if (current != null) inspiredFactions.add(current.id());
+            }
+            for (UUID fid : inspiredFactions)
+                inspirationByFactionAndFaith.computeIfAbsent(fid, k -> new HashMap<>())
+                        .computeIfAbsent(ps.faith(), k -> new ArrayList<>()).add(ps.inspirationMult());
+        }
         for (NpcsHook.CitizenInfo c : citizens) {
             if (!c.alive() || c.ownerFactionId() == null) continue;
             UUID fid = c.ownerFactionId();
             String current = data.citizenFaith.getOrDefault(c.id(), "");
-            List<Temple> temples = data.templesOfFaction(fid);
+            List<Temple> temples = templesByFaction.getOrDefault(fid, List.of());
             String targetFaith = null; boolean priest = false;
             if (!temples.isEmpty()) {
                 Temple t = temples.get(0);
                 targetFaith = t.religionId();
-                for (NpcsHook.CitizenInfo other : citizens)
-                    if (other.priest() && fid.equals(other.ownerFactionId())
-                            && targetFaith.equals(data.citizenFaith.getOrDefault(other.id(), ""))) { priest = true; break; }
+                priest = priestFaithsByFaction.getOrDefault(fid, Set.of()).contains(targetFaith);
             } else if (!missionaryFaith.isEmpty()) {
                 targetFaith = missionaryFaith;
             }
@@ -1651,17 +2119,11 @@ public final class FaithManager {
             double step = temples.isEmpty()
                     ? FaithCoreMath.dailyDrift(0, false, missionaryRate)
                     : FaithCoreMath.dailyDrift(templeRate, priest, 0);
-            // §F13.6 returned-pilgrim term (fifth FaithMath input): a pilgrim of the
-            // TARGET faith recently returned to this faction strengthens the drift —
-            // household/crew scope approximated by faction scope (NPCs owns households).
-            double inspRate = pgDouble("inspiration-percent-per-day", 0.05);
-            for (PilgrimState ps : data.pilgrims.values()) {
-                if (ps.inspirationUntil() <= now) continue;
-                boolean sameFaction = fid.equals(ps.homeFactionId())
-                        || (!ps.citizen() && ps.personId() != null && factions.available()
-                            && factions.factionOf(ps.personId()) != null && fid.equals(factions.factionOf(ps.personId()).id()));
-                if (sameFaction && targetFaith.equals(ps.faith()))
-                    step = FaithCoreMath.dailyDrift(step, false, inspRate * ps.inspirationMult());
+            Map<String, List<Double>> inspirationByFaith = inspirationByFactionAndFaith.get(fid);
+            if (inspirationByFaith != null) {
+                List<Double> mults = inspirationByFaith.get(targetFaith);
+                if (mults != null) for (double mult : mults)
+                    step = FaithCoreMath.dailyDrift(step, false, inspRate * mult);
             }
             // §F13.6 certainty: a completed pilgrim's susceptibility to drift AWAY
             // from their own faith is multiplied down while certainty holds.
@@ -1687,12 +2149,18 @@ public final class FaithManager {
 
     /** Heresy temple contest (§F4): parent temples in factions whose state faith is the heresy become contested. */
     private void heresyTempleContest() {
-        for (Religion r : data.religions.values()) {
-            if (!r.isHeresy()) continue;
-            for (FactionSettlement s : data.settlements.values()) {
-                if (!r.id().equals(s.stateFaith())) continue;
-                for (Temple t : data.templesOfFactionAndFaith(s.factionId(), r.parentId())) t.setContested(true);
-            }
+        // 1.2.11: walk the settlements ONCE (the pre-1.2.11 shape
+        // re-scanned every settlement and every temple per heresy
+        // religion). setContested(true) is idempotent, so the set
+        // of temples marked is the same either way.
+        Map<UUID, List<Temple>> templesByFaction = new HashMap<>();
+        for (Temple t : data.temples.values())
+            templesByFaction.computeIfAbsent(t.factionId(), k -> new ArrayList<>()).add(t);
+        for (FactionSettlement s : data.settlements.values()) {
+            Religion r = data.religions.get(s.stateFaith());
+            if (r == null || !r.isHeresy()) continue;
+            for (Temple t : templesByFaction.getOrDefault(s.factionId(), List.of()))
+                if (t.religionId().equals(r.parentId())) t.setContested(true);
         }
     }
 
@@ -1703,7 +2171,14 @@ public final class FaithManager {
         int min = cfg().getInt("prophet.min-citizens-of-faith", 5);
         if (random.nextDouble() >= chance) return;
         Map<String, List<UUID>> byFaith = new HashMap<>();
+        // 1.2.11: ONE census for the whole method — the pre-1.2.11
+        // shape fetched npcs.citizens() (a reflective census) again
+        // just to find the prophet's record. The old find-loop had
+        // no break, so the LAST record per id won; the plain put
+        // here keeps exactly that.
+        Map<UUID, NpcsHook.CitizenInfo> censusById = new HashMap<>();
         for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+            censusById.put(c.id(), c);
             if (!c.alive()) continue;
             String f = data.citizenFaith.getOrDefault(c.id(), "");
             if (!f.isEmpty()) byFaith.computeIfAbsent(f, k -> new ArrayList<>()).add(c.id());
@@ -1711,9 +2186,9 @@ public final class FaithManager {
         for (Map.Entry<String, List<UUID>> e : byFaith.entrySet()) {
             if (!FaithCoreMath.prophetEligible(e.getValue().size(), min)) continue;
             UUID prophet = e.getValue().get(random.nextInt(e.getValue().size()));
-            // The prophet's own faction: find via census.
-            UUID homeFaction = null;
-            for (NpcsHook.CitizenInfo c : npcs.citizens()) if (c.id().equals(prophet)) homeFaction = c.ownerFactionId();
+            // The prophet's own faction: read from the same census.
+            NpcsHook.CitizenInfo prophetRecord = censusById.get(prophet);
+            UUID homeFaction = prophetRecord == null ? null : prophetRecord.ownerFactionId();
             String stateFaith = homeFaction == null ? "" : stateFaithOf(homeFaction);
             if (!e.getKey().equals(stateFaith)) {
                 Religion h = spawnHeresy(e.getKey(), "NPC", prophet.toString());

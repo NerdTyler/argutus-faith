@@ -11,7 +11,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** YAML persistence for FaithData (faith.yml) — house pattern, mirrors NpcStore. */
+/**
+ * YAML persistence for FaithData (faith.yml) — house pattern,
+ * mirrors NpcStore. The persisted key set is FROZEN: FaithData's
+ * codec owns the keys, this class only moves them between the
+ * YAML file and the codec's map shape.
+ */
 public final class FaithStore {
     private final File file;
 

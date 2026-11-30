@@ -54,6 +54,23 @@ class CureMathTest {
         assertEquals(25, CureMath.cost(25, (String) null, 0.5), 0.001);
     }
 
+    // 1.2.7 (GUI-flow L1): the confirm screen's printed price IS
+    // baseCost(required) through cost(posture) — pin the audit's
+    // figures at the shipped config defaults (25 / 100 / 400).
+    @Test void baseCostByTier() {
+        assertEquals(25, CureMath.baseCost("SHRINE", 25, 100, 400), 0.001);
+        assertEquals(100, CureMath.baseCost("TEMPLE", 25, 100, 400), 0.001);
+        assertEquals(400, CureMath.baseCost("CATHEDRAL", 25, 100, 400), 0.001);
+        assertEquals(400, CureMath.baseCost("cathedral", 25, 100, 400), 0.001); // case-insensitive
+        assertEquals(100, CureMath.baseCost("CHAPEL", 25, 100, 400), 0.001);    // unknown prices as TEMPLE
+        assertEquals(100, CureMath.baseCost(null, 25, 100, 400), 0.001);
+        // The exact confirm figures: tier base x posture.
+        assertEquals(25, CureMath.cost(CureMath.baseCost("SHRINE", 25, 100, 400), "STANDARD", 0.5), 0.001);
+        assertEquals(50, CureMath.cost(CureMath.baseCost("TEMPLE", 25, 100, 400), "MISSION", 0.5), 0.001);
+        assertEquals(400, CureMath.cost(CureMath.baseCost("CATHEDRAL", 25, 100, 400), "STANDARD", 0.5), 0.001);
+        assertEquals(200, CureMath.cost(CureMath.baseCost("CATHEDRAL", 25, 100, 400), "MISSION", 0.5), 0.001);
+    }
+
     @Test void failureChanceOnlyCathedral() {
         assertEquals(0.25, CureMath.failureChance("CATHEDRAL", 0.25), 0.001);
         assertEquals(0.25, CureMath.failureChance("cathedral", 0.25), 0.001);

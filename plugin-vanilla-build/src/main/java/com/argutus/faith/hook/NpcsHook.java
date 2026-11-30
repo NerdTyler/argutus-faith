@@ -42,7 +42,8 @@ public final class NpcsHook implements RetryableHook {
         public CitizenInfo(UUID id, UUID ownerFactionId, String role, String anchorRef, String kind, String state) {
             this(id, ownerFactionId, role, anchorRef, kind, state, "", "", "", "");
         }
-        public boolean alive() { return !"DEAD".equals(state) && !"QUIT".equals(state); }
+        /** THE aliveness rule lives in ParityRules.citizenAlive (1.2.5, PD-1/2/3) — this delegates so GUI pickers and manager acts can never drift apart. */
+        public boolean alive() { return com.argutus.faith.logic.ParityRules.citizenAlive(state); }
         public boolean priest() { return "PRIEST".equalsIgnoreCase(role); }
         public boolean vampire() { return subrace != null && subrace.toLowerCase().contains("vampir"); }
     }

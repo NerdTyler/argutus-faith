@@ -1362,3 +1362,596 @@ mechanics changed. Findings fixed from the 2026-11-28 codebase audit
   all implement `RetryableHook` under the same discipline; Factions /
   Npcs catches now latch only with a manager in hand. FactionsHook and
   NpcsHook's 1.2.1 fixes were not regressed.
+
+## Changelog — 1.2.3 interface-parity sweep (2026-11-29)
+
+Both variants (1.2.3 / 1.2.3-hybrid1). No locked design numbers
+changed; the §F9 switch gate, §F10 cult shape, §F13 caps and rite
+costs are untouched. Findings fixed from the 2026-11-29 interface
+parity audit (`~/workspace/parity-audit-20261129.md`, Faith part
+V-01…V-18). The shared envelopes now live in the pure
+`logic/ParityRules` (unit-pinned by `ParityRulesTest`) so the two
+surfaces cannot quietly drift apart again.
+
+- **V-04 (gate)** — Cult of the State: `foundStateCult` takes the
+  actor and enforces `ParityRules.mayFoundCult` (Fascist +
+  faction leader) in the manager for BOTH legs. The text leg no
+  longer skips the Fascist check, and the null-actor bypass of
+  the §F9 leader gate is closed. The cult switch runs under
+  authority `CULT`; its §F9 gate evaluation is otherwise the
+  NORMAL one.
+- **V-03 (gate)** — `switchStateFaith`: existence is checked for
+  every id (the `CULT_OF_STATE:` exemption is gone), and the
+  NORMAL path refuses non-choosable targets (cults, inactive
+  faiths) — the GUI adopt list's filter is now law for text too.
+  FORCED settlement switches keep their imposed semantics.
+- **V-12 (gate)** — `setPlayerFaith` refuses cults and inactive
+  faiths; `join` completion offers only choosable ids.
+- **V-06 (gate)** — temple registration validates tier
+  (`ParityRules.validTempleTier`) and religion existence BEFORE
+  any charge, in the shared `registerTempleHere` path and as a
+  null-return backstop in `registerTemple`. `/faith temple BOGUS
+  nosuchfaith` now charges nothing and registers nothing.
+- **V-14 (gate + GUI flow)** — citizen pilgrimage dispatch: the
+  §F13.10 caller-surface gate is implemented once as
+  `FaithManager.citizenSendGate` (`ParityRules.maySendCitizen`:
+  own faction only; OPEN any member, LEADER leader only, CLOSED
+  nobody) and called by BOTH the text branch and the new GUI
+  dispatch flow — Pilgrimage page → citizen picker (own faction,
+  alive, faith-holding, not on the road) → destination picker
+  (grand-circuit toggle) → confirm → the same
+  `sendCitizenPilgrimage`. Pre-1.2.3 any player could dispatch
+  any faction's citizens by text.
+- **V-10/V-11 (rite envelope)** — ONE envelope in the manager:
+  the recipient must be near a temple (as before) AND the
+  officiant must stand near one (the GUI's old pre-gate, now
+  universal law for cure + blessing, players + citizens). The
+  GUI pages no longer refuse to open or enumerate their own
+  eligibility; their candidate lists are pickers over the same
+  enumerations the text leg lists.
+- **V-02** — `/faith info`: text leg of the Settlement status
+  item (government, state faith, composition band, synergies,
+  censure pressure, pending/privilege banners; same reads).
+- **V-07** — `/faith temples`: text leg of the Temples list and
+  Holy Sites page (one listing over `temples()`, holy sites
+  flagged).
+- **V-08** — the Wars page is a faction picker running
+  `religiousCBs` (the GUI leg of `/faith cbs`); declarations
+  still live in /f diplomacy.
+- **V-05** — `/faith found` takes multi-word names (the tenets
+  are the last two tokens, `insular` last); the Found page's
+  privilege badge now applies the full theocracy + AVAILABLE +
+  never-held rule the charge applies.
+- **V-09** — recent events: both legs present the same most
+  recent `ParityRules.RECENT_EVENTS_LIMIT` (53) entries.
+- **V-13** — the Pilgrimage rite button takes an offering:
+  click = configured default, right-click = 0, shift-click =
+  100. Exact amounts remain available by text.
+- **V-01/V-18** — GUI list pages page instead of truncating:
+  Directory (45), Declare (45), Cure (45), Bless (45), Holy
+  Sites (45), Events (45), Temples (24), Pilgrimage
+  destinations (25), Wars picker (36), Send picker (36) — with
+  per-player page state and Prev/Next buttons.
+- **V-15** — Settlement adopt slots are a per-player map
+  replaced on every render (was a shared, never-cleared
+  singleton: stale routes stayed clickable across players).
+- **V-17** — Directory and Declare clicks resolve through
+  per-player slot→id maps (was display-name substring matching,
+  which could select/declare the wrong faith when one name was
+  a substring of another).
+- **V-16** — tab completion: `adopt` (choosable ids), `temple`
+  tiers + religion ids, `cbs` faction names, `found` tenets +
+  `insular`, pilgrimage `circuit` second site, `send` citizen +
+  both sites (from the citizen's faith), `record`/`lapse`
+  player names; plugin.yml usage covers every subcommand.
+
+## Changelog — 1.2.4 parity re-audit mop-up (2026-11-29)
+
+Both variants (1.2.4 / 1.2.4-hybrid1). No locked design numbers
+changed; the §F9 switch gate, §F10 cult shape and §F13 caps are
+untouched. The 2026-11-29 parity RE-audit verified all 18
+original Faith violations closed and found three NEW
+reachability gaps — two GUI list caps the first audit's V-01/
+V-18 did not name, and one text tokenisation gap — all in
+surfaces the 1.2.3 fix build itself touched. All three are
+fixed here; no gates or rules moved.
+
+- **NEW-1** — the citizen-dispatch destination picker
+  (`openSendDest`, added by V-14) hard-broke at 36 destinations
+  with no paging, so destinations past the cap were
+  GUI-unreachable while `/faith pilgrimage send` reached them
+  all. It now pages at 36 on the hub's generic pager
+  (`pageSlice`/`pageButtons`, view key `SEND_DEST`), entering
+  at page 0 from the citizen picker; the grand-circuit toggle
+  and two-pick flow are unchanged.
+- **NEW-2** — the Settlement adopt row silently stopped at 18
+  religions (slots 27-44, no paging), so with more than 18
+  active non-cult religions the rest were unadoptable from the
+  GUI while `/faith adopt` accepted any of them. The row now
+  builds the choosable list once — with the same
+  `ParityRules.choosable` predicate the manager enforces —
+  and pages it at 18 (Prev/Next at slots 47/48); the per-player
+  `adoptSlots` map (V-15) is rebuilt for the visible page on
+  every render, exactly as before.
+- **NEW-3** — `/faith cbs` matched the target faction with a
+  single token, so a faction whose name contains a space could
+  be queried from the GUI Wars picker but never from text —
+  even though `cbs` tab completion offered those full names.
+  The text leg now joins every token after `cbs` as the
+  faction name, the same name-joining `cure`/`bless` (and
+  `found`, V-05) already use.
+
+## Changelog — 1.2.5 parity pre-deploy fix wave (2026-11-29)
+
+Both variants (1.2.5 / 1.2.5-hybrid1). No locked design numbers
+changed; the §F9 switch gate, §F10 cult shape and §F13 caps are
+untouched. The 2026-11-29 pre-deploy audit re-walked all 26
+player-facing surfaces of 1.2.4: 22 parity-clean, all 18
+original violations and the 1.2.4 mop-up items verified still
+closed, zero regressions — and four NEW small violations, all
+fixed here. (This is the pre-deploy fix wave only; the
+vampire-church law is a separate later build.)
+
+- **PD-1** — the cure rite could be performed by text on a
+  DEAD/QUIT citizen: the text leg resolved citizens over the
+  unfiltered census and `performCureOnCitizen` checked only
+  existence + vampire state, while the GUI's `cureCandidates`
+  enumeration filters the dead/quit out. A dead citizen's
+  record still carries its subrace, so the rite proceeded —
+  offering paid, cure state and a confirmation pilgrimage
+  written for a corpse.
+- **PD-2** — the blessing rite, same shape: text could bless
+  a DEAD/QUIT citizen (officiant-paid offering, 30-day state)
+  that the GUI Bless picker explicitly skips.
+- **PD-3** — citizen pilgrimage dispatch, same family:
+  neither `citizenSendGate` nor `sendCitizenPilgrimage`
+  checked aliveness, so a faction leader could dispatch a
+  DEAD/QUIT citizen by text, writing an ACTIVE pilgrimage
+  for them; the GUI picker can never select one.
+- **PD-1/2/3 fix** — ONE aliveness rule, in the manager: the
+  definition itself moved into `ParityRules.citizenAlive`
+  (state not DEAD/QUIT; `CitizenInfo.alive()` now delegates
+  to it, so the GUI enumerations and the manager acts read
+  the same predicate), and one manager refusal —
+  `citizenAliveRefusal` — now stands at the head of
+  `performCureOnCitizen`, `performBlessingOnCitizen`,
+  `citizenSendGate`, and `sendCitizenPilgrimage` (the act
+  itself refuses too, so the §F13.7 auto-grant path, which
+  calls the act directly, cannot dispatch the dead either).
+  Both legs of all three acts funnel through these methods,
+  so the refusal is identical by construction. Pinned by
+  `ParityRulesTest.citizenAlivenessExcludesOnlyDeadAndQuit`.
+- **PD-4** — `/faith cbs` answered a query against the
+  caller's OWN faction (a real PERSECUTION readout whenever
+  the faction holds a state/majority faith), while the GUI
+  Wars picker has never offered the viewer's own faction.
+  Unified on the stricter leg: a faction cannot be its own
+  religious-CB target — `ParityRules.mayQueryCbs` — and the
+  text leg now refuses a self-query with the reason. Pinned
+  by `ParityRulesTest.cbsTargetIsNeverSelf`.
+
+## Changelog — 1.2.6 full-audit parity wave (2026-11-29)
+
+Both variants (1.2.6 / 1.2.6-hybrid1). No locked design numbers
+changed; no gate, price, posture, aliveness or eligibility rule
+moved — the fresh full audit of the final 1.2.5 tree (622
+surfaces stack-wide; Faith: 31 two-leg surfaces) found Faith
+clean on every rule and divergent only in READ FIELD SETS and
+COMPLETION SCOPING: 6 SMALL, all fixed here. This is the parity
+wave only — §F14 (the vampire-church law) is untouched and
+unbuilt; that package, previously numbered 1.2.6, renumbers to
+**1.2.7** and ships separately on the post-train tree.
+
+- **FA-01** — the religion directory's field sets differed:
+  the GUI lore carried stance (Proselytizing/Insular) and
+  founder type that `/faith list` never printed, while the
+  text leg printed every entry's state and the GUI replaced a
+  heresy's state line with "Heresy of <parent>", hiding its
+  ACTIVE/HISTORICAL state. Unified on ONE provider:
+  `RecordFormat.directoryLines` (exposed as
+  `FaithManager.directoryLines`) — id, tenets, stance +
+  founder type, state, and the parentage as an ADDITIONAL
+  line for heresies. Both legs render those lines. Pinned by
+  `RecordFormatTest`.
+- **FA-02** — the GUI Temples page printed only a temple's
+  custodian faction; `/faith temples` prints holder AND
+  custodian. The Temples lore now names the holder beside the
+  custodian (the Holy Sites page already did).
+- **FA-03** — the pilgrim record's field sets differed four
+  ways: cure state (text: any non-NONE state; GUI: only the
+  UNCONFIRMED banner), the blessing's faith (text named it;
+  GUI did not), the certainty susceptibility multiplier (GUI
+  printed it; text did not), and the declared faith's id
+  (text printed it; GUI did not). Unified on ONE provider:
+  `RecordFormat.pilgrimRecordLines` (exposed as
+  `FaithManager.pilgrimRecordLines`, which resolves the
+  names) — the union set, both legs. The GUI's UNCONFIRMED
+  banner remains as the highlighted alert; the record itself
+  now carries every state. Pinned by `RecordFormatTest`.
+- **FA-04** — `/faith cbs` tab completion still offered the
+  caller's OWN faction after PD-4 made the act refuse a
+  self-query. Completion now filters through the same
+  `ParityRules.mayQueryCbs` the act enforces (a console sender
+  has no own faction and is offered all, as before).
+- **FA-05** — `/faith pilgrimage send` completion offered
+  EVERY citizen on the server (other factions', dead/quit,
+  faithless, already on the road), while the shared gate can
+  only accept the caller's own faction's living, faith-holding,
+  not-on-road citizens — exactly the GUI picker's set. The
+  picker enumeration moved into the manager
+  (`FaithManager.sendableCitizens`, predicate
+  `ParityRules.sendableCitizen`); the hub picker and the
+  completion both draw from it, and the site positions
+  (args 4/5) resolve the named citizen within the same set,
+  so they inherit the scoping. Pinned by
+  `ParityRulesTest.sendableCitizenIsThePickerSet`.
+- **FA-06** — admin subcommands were offered in tab
+  completion to non-admins: `daily` at the root and
+  `status`/`lapse`/`relic` under `pilgrimage`, though all
+  four are `argutusfaith.admin`-gated at execution.
+  Completion now offers them only to permission holders —
+  the set is `ParityRules.adminSubcommand`, the house
+  standard Companies 1.3.7 NEW-4 set. Pinned by
+  `ParityRulesTest.adminSubcommandsAreTheScopedFour`.
+
+Tests: 90/90 both variants (82 baseline + 8 new pins:
+RecordFormatTest ×6, ParityRulesTest ×2).
+
+## Changelog — 1.2.7 GUI-flow fix wave (2026-11-29)
+
+Both variants (1.2.7 / 1.2.7-hybrid1). A FLOW wave, not a rules
+wave: no gate, price, posture, aliveness or eligibility rule
+moved — every manager rule the audit walked is enforced exactly
+as in 1.2.6. What changed is what the GUI SHOWS and WHEN it
+commits: prices printed before commitment, faction-defining acts
+behind confirm screens, gates signposted before the click, Back
+returning to the true parent, and the "join a faith" door where
+a new player actually looks for it. Source: the GUI-flow audit of
+the shipped 1.2.6 tree (14 screens walked; 2 LARGE + 10 SMALL),
+Tyler's ruling (B) — fix all. §F14 (the vampire-church law)
+remains untouched and unbuilt; that package, previously numbered
+1.2.7, renumbers to **1.2.8**.
+
+- **L1 — the cure rite shows its price and confirms.** The Cure
+  panel's rows printed no offering at all and the click performed
+  the rite (25/100/400 by required tier × the temple faith's
+  posture multiplier). New manager reads `cureQuote` /
+  `cureQuoteCitizen` replay the rite's pre-charge gates (temple,
+  tier sufficiency, posture, priest presence) and compute the
+  amount through the same `CureMath.cost` + `baseCureCost` the
+  charge uses — the tier→base table itself moved into
+  `CureMath.baseCost` so quote and charge share one function.
+  Rows now print the exact offering and who pays it (patient for
+  players, officiant for citizens) or the reason the rite cannot
+  run; the click opens a CONFIRM screen restating recipient,
+  temple, required tier and the figure (plus the cathedral
+  failure warning), and only its confirm performs.
+- **L2 — the Directory is the join door.** A plain Directory
+  click now DECLARES the faith (§F6, via the same
+  `setPlayerFaith` the Declare page and text leg run); the old
+  every-click behaviour — silently arming temple registration
+  and jumping to Temples — survives as the SHIFT-click, labelled
+  on the row and on the Temples compass. A header item names the
+  player's current declared faith and both click meanings. The
+  routing is the pure rule `HubFlow.directoryClick`. The Declare
+  page remains as the second door (Pilgrimage → Declare).
+- **S1 — settlement's big moves confirm.** Adopt, Declare NO
+  state faith and Cult of the State no longer execute from the
+  Settlement panel; each opens a confirm screen restating the
+  act and its consequences (rededication pricing for adopt), and
+  only its CONFIRM runs the manager call. A refused §F9 gate
+  renders the refusal ON the confirm item — there is no live
+  confirm to click.
+- **S2 — the §F9 gate is signposted, not discovered.** Adopt
+  rows print leader status, the faction's presence share for
+  that faith (or its temple), and the gate's verdict, all from
+  new manager gate reads (`isFactionLeader`, `presenceShareOf`,
+  `hasTempleOfFaith`, `switchVerdict`) — the verdict runs
+  `SwitchGate.evaluate` on the identical GateInput the switch
+  enforces, so the panel cannot promise what the manager would
+  refuse. Declare-none and Cult rows carry their gate hints too.
+- **S3 — blessing rows print the offering.** All three row types
+  (self / other player / citizen) now show the offering amount;
+  previously only the self row did, while the officiant
+  committed someone else's money — or their own — blind.
+- **S4 — Back returns to the true parent.** The one-rule
+  Back→Hub handler now routes through `HubFlow.backTarget`:
+  Declare and the dispatch chain return step-by-step
+  (Confirm→Destination→Picker→Pilgrimage), the cure and
+  settlement confirms return to their panels, History to
+  Settlement, war CBs to Wars. Send Confirm also gains a Back
+  distinct from its Cancel (which still aborts the dispatch).
+- **S5 — war CBs render in-GUI.** The Wars faction click opens
+  a CB results page (the same `religiousCBs` lines) instead of
+  printing to chat behind the still-open inventory.
+- **S6 — Settlement History renders in-GUI.** Slot 49 opens a
+  History page over the settlement's own history lines; the
+  close-and-run-`/faith history` ejection is gone.
+- **S7 — Found's third-tenet click answers.** Clicking a third
+  tenet now messages "Exactly 2 tenets — unpick one first"
+  instead of silently doing nothing.
+- **S8 — record rows say so.** Temple and holy-site rows carry
+  "(Record only)" lore, and clicking one messages that it is a
+  record instead of silence.
+- **S9 — the faithless see signposts, not dead buttons.** On
+  the Pilgrimage page, Abandon / Perform the Rite / Close /
+  Grand Circuit render greyed for a player with no declared
+  faith, with the remedy named (declare below, or click a faith
+  in the Directory); their clicks refuse with the same
+  directions.
+- **S10 — the hub's rites sit together.** Blessing and Cure are
+  adjacent at slots 24/25 and Pilgrimage joins the main block
+  at 20; the Directory and Pilgrimage lore name the declare
+  door so the faithless walk starts somewhere sensible.
+
+Tests: 95/95 both variants (90 baseline + 5 new pins:
+CureMathTest.baseCostByTier — the audit's 25/100/400 figures
+through the posture multiplier; HubFlowTest ×4 — directory
+declare-vs-select routing, back-target graph, settlement
+confirm kinds, cure must-confirm rule).
+
+## Changelog — 1.2.8 GUI-flow tail fix (2026-11-29)
+
+Both variants (1.2.8 / 1.2.8-hybrid1). The tail of the 1.2.7
+flow wave: the fresh-reader re-audit of the fixed code closed
+all 12 original findings but exposed two NEW SMALLs on the new
+surfaces; Tyler ruled (A) — fix the tail, then ship. Still a
+FLOW fix, not a rules wave: no gate, price or eligibility rule
+moved — both items are the GUI's word catching up with verdicts
+the manager already reached. §F14 remains reserved and
+unwritten; the vampire-church package, renumbered to 1.2.8 by
+the 1.2.7 entry above, renumbers again to **1.2.9**.
+
+- **NEW-2 — the Cult verdict is the gate's verdict.** The
+  Settlement Confirm screen judged CULT on Fascist + leader
+  alone and printed "§F9 gate: READY" with a live CONFIRM —
+  but `foundStateCult` lands in `switchStateFaith`'s non-FORCED
+  path, so execution also runs `SwitchGate.evaluate` (cooldown
+  — 14 days for Fascist — wartime ban, freedom lock, presence)
+  and could refuse at the confirming click. New manager read
+  `cultVerdict` mirrors the execution path exactly: the
+  `ParityRules.mayFoundCult` check with foundStateCult's own
+  NOT_FASCIST / NOT_LEADER split, then the full gate — through
+  `switchVerdict` when the cult's record exists, and, when it
+  does not yet (foundStateCult creates it immediately before
+  the switch), through the same gate computation on the exact
+  inputs a fresh cult presents (zero adherents, no temple).
+  The gate evaluation itself moved into one private
+  `gateVerdict` behind both reads, so the screen and the
+  confirming click now render and re-verify the verdict
+  execution will reach; the CULT confirm also prints the
+  cult's presence line, as ADOPT already did.
+- **NEW-1 — Directory rows promise only what the manager
+  performs.** Every row was stamped "Click: DECLARE this faith
+  as yours", but `setPlayerFaith` refuses cults and inactive
+  faiths (`ParityRules.choosable` — the Declare page filtered
+  its list; the Directory did not). Rows now branch on the same
+  predicate: choosable faiths keep the DECLARE promise;
+  non-choosable rows state the refusal in the manager's own
+  words ("a state imposition, not a declared faith" / "not an
+  active religion") and offer the click that IS valid for every
+  row — select for temple registration. **Named policy choice:**
+  the rows are NOT filtered out of the Directory (the registrar's
+  catalogue stays complete; temples may be registered to any
+  faith) — only the promise is withdrawn, and
+  `HubFlow.directoryClick(shift, choosable)` routes a
+  non-choosable row's plain click to SELECT, so the button's
+  word is again the act's result. The header item names the
+  exception.
+
+Tests: 96/96 both variants (95 + 1 new pin:
+HubFlowTest.directoryClickSelectsNonChoosableRows).
+
+## Changelog — 1.2.9 gate dedupe micro-fix (2026-11-29)
+
+Both variants (1.2.9 / 1.2.9-hybrid1). A structural micro-fix,
+not a rules wave: the targeted verification of 1.2.8 closed
+NEW-2 functionally but returned PARTIAL on one point — the §F9
+SwitchGate still had TWO `GateInput` constructions, execution's
+inline one inside `switchStateFaith` and the reads' private
+`gateVerdict` behind `switchVerdict`/`cultVerdict`. They were
+field-identical, but two copies can drift; the item's whole
+point was one computation that cannot.
+
+- **One GateInput construction, called by execution itself.**
+  `switchStateFaith`'s non-FORCED gate no longer builds its own
+  `GateInput`; it obtains its verdict from `gateVerdict` — the
+  same private method the §F9 reads use. A grep of the shipped
+  sources finds exactly one `new SwitchGate.GateInput` in
+  production code, inside `gateVerdict`. Behaviour is preserved
+  exactly: same config keys and defaults
+  (`switching.cooldown-days` 30, `switching.fascist-cooldown-days`
+  14, `switching.presence-percent` 10), same wartime read, same
+  share/temple inputs computed by the caller as before. One
+  reading difference, semantically nil: `gateVerdict` reads the
+  settlement through `data.settlement(...)` (null-safe) where
+  execution previously used its `settlementOrCreate(...)`
+  result — in the execution path the settlement has just been
+  created-or-fetched by that very call, so it is present and
+  every derived input (privilege, days-since from lastSwitchAt,
+  freedom lock) is the identical value. No gate outcome, price
+  or eligibility rule moved; no test needed to change, and none
+  did.
+- **Renumbering.** §F14 (the vampire-church law) remains
+  reserved and unwritten. The vampire-church package, renumbered
+  to 1.2.9 by the 1.2.8 entry above, renumbers again to
+  **1.2.10**, because this micro-fix takes 1.2.9.
+
+Tests: 96/96 both variants (unchanged — the dedupe is
+behaviour-preserving by construction and the existing suite
+pins the gate's outcomes).
+
+## Changelog — 1.2.10 shipped-code audit fixes (2026-11-29)
+
+Both variants (1.2.10 / 1.2.10-hybrid1). The post-ship full
+audit of the flow-train code (both lenses, fresh readers)
+returned every prior Faith finding CLOSED and three NEW ones;
+this build fixes all three. No design number moved; no gate
+outcome changed except where a finding names the defect.
+
+- **NEW-1 (LARGE) — the Found name capture obeys the
+  chat-capture discipline.** The plugin's one chat capture was
+  armed as a bare Boolean: no timestamp, no expiry, and no
+  PlayerQuitEvent handler anywhere in the plugin, so a player
+  who clicked Found and logged off was still armed next week
+  and their first chat message was silently swallowed as a
+  religion name; 'cancel' also stranded the player with no
+  panel open. The capture now stamps its arming time
+  (`awaitingName` carries epoch millis) and is judged by the
+  pure rule `logic/ChatCapture` (TTL 60 s — the Schemes
+  standard): the arming message states the window, the cancel
+  word, and that the next message is taken as the name instead
+  of posting; an expired capture consumes NOTHING (the stamp
+  drops and the message posts as ordinary chat); 'cancel'
+  drops the draft and reopens the hub, the panel the capture
+  was armed from. A new `onQuit` handler in FaithHub clears
+  the capture and every per-player session map in the hub —
+  nothing armed survives a relog.
+- **NEW-2 (SMALL) — the text cure/bless legs quote before
+  they charge.** `/faith cure <name>` and `/faith bless
+  [name]` performed on the first call, with the price first
+  stated in the result string after the withdrawal. Both legs
+  are now REPEAT-TO-CONFIRM (the Artifacts text-rite shape,
+  pinned by the pure `ParityRules.riteRepeatConfirms`, 60 s
+  window): the first call quotes and arms, the identical
+  repeat inside the window performs, and the manager re-runs
+  every gate at the confirming call. The cure quote is the
+  manager's own `cureQuote` / `cureQuoteCitizen` — the exact
+  25/100/400 × posture figure the GUI confirm screen prints,
+  naming who pays (the patient for a player cure; the
+  officiant for a citizen cure or blessing; the recipient for
+  a player blessing). A refused quote prints the refusal and
+  arms nothing. The blessing quote is the `blessing.offering`
+  figure `performBlessing` charges. The no-argument
+  `/faith cure` list now prints the quote (or the refusal) on
+  every candidate row. **Named choice:** blessing has no
+  manager quote method (its gates live inside the perform
+  methods), so its first call quotes the flat offering and
+  arms without pre-judging the temple/priest gates — the
+  repeat performs and the manager's verdict speaks, exactly
+  as the Artifacts rite's repeat runs `startRite` cold.
+- **NEW-3 (SMALL, pre-existing) — Wars paging counts what it
+  renders.** `openWars` sliced the page first and skipped the
+  viewer's own faction inside the render loop while
+  `pageButtons` counted it, so a page holding the viewer's
+  faction rendered 35 rows against a 36-row count. The
+  exclusion now happens BEFORE slicing, through
+  `ParityRules.mayQueryCbs` — the same rule the `/faith cbs`
+  text leg enforces — and the page count is the filtered
+  list's size. Slices and counts agree on every page.
+- **Renumbering.** §F14 (the vampire-church law) remains
+  reserved and unwritten. This audit-fix build takes 1.2.10,
+  the number the 1.2.9 entry reserved for the vampire-church
+  package; that package renumbers to **1.2.11**.
+
+Tests: 102/102 both variants (96 + 6 new pins:
+ChatCaptureTest ×4 — window, expiry edge, never-armed,
+cancel word; ParityRulesTest ×2 — rite repeat confirms only
+the same rite/target inside the window, and never on an
+expired, future-stamped or null arming).
+
+## Changelog — 1.2.11 code-quality pass (2026-11-29)
+
+Both variants (1.2.11 / 1.2.11-hybrid1). Tyler's order:
+"optimize the code and make it legible for agents and humans."
+BEHAVIOUR-PRESERVING by construction: no design number moved,
+no gate outcome changed, no surface changed; commands,
+permissions, config keys and persisted keys untouched. Where
+optimization and legibility fought, legibility won.
+
+- **The daily drift pass indexes instead of rescanning
+  (the one real hot path).** `driftDaily` built three indexes
+  ONCE per pass — temples grouped by faction (registry order
+  kept: the drift target is still the faction's FIRST temple),
+  priest faiths per faction (same census, same unfiltered
+  membership rule the inline scan used), and §F13.6 inspiration
+  multipliers grouped per (faction, faith) in pilgrim-registry
+  order, applied sequentially per citizen. The pre-1.2.11 loop
+  re-scanned every temple per citizen, every citizen per
+  citizen for the priest check, and every pilgrim per citizen
+  for inspiration — calling the reflective
+  `factions.factionOf()` up to twice per pilgrim per citizen
+  (≤ 2·C·P calls/day; now ≤ P resolutions/day). Evidence:
+  a loop-shape benchmark over the REAL `FaithCoreMath`
+  (600 citizens / 240 temples / 120 pilgrims, 200 days,
+  reflective call stubbed by a map lookup, so the old shape is
+  UNDERSTATED): 2,305.9 ms → 310.7 ms, with bit-identical
+  step checksums — the sequential `dailyDrift` applications
+  (rounding included) are the same operations in the same
+  order. The inspiration rate config read is hoisted out of
+  the citizen loop with the other rates.
+- **`heresyTempleContest` walks the settlements once** (it
+  re-scanned every settlement and temple per heresy religion;
+  `setContested(true)` is idempotent, so the marked set is
+  unchanged).
+- **`citizenConfirmationDaily` resolves destinations once per
+  curing faith** for the whole pass (temple/relic state cannot
+  change during it) instead of rebuilding `destinationsFor`
+  per unconfirmed citizen; the home-temple pick takes the
+  filtered list's first element instead of scanning past it.
+- **`prophetDaily` fetches the citizen census once** and reads
+  the prophet's record from an id index (the old second census
+  existed only for that lookup; its no-break scan made the
+  LAST record per id win, and the index's plain `put` keeps
+  exactly that).
+- **The Settlement panel's adopt page reads the §F9 gate in
+  ONE batch.** New manager read `gateReads(faction, actor,
+  targets)` → `GateRead(share, hasTemple, verdict)` per target,
+  computed from one census + one temple pass; every verdict is
+  `gateVerdict`'s own output over the same inputs
+  `switchVerdict` computes, behind the same NOT_LEADER
+  pre-check. The pre-1.2.11 page ran `presenceShareOf` +
+  `hasTempleOfFaith` + `switchVerdict` per row — 36 censuses
+  for an 18-row page; now one. A row the batch skips falls
+  back to the single reads in the hub, so lore can never go
+  blank. The 1.2.9 invariant stands: exactly ONE
+  `SwitchGate.GateInput` construction in production code, in
+  `gateVerdict`, and `switchStateFaith` still executes
+  through it (grep-verified this pass).
+- **`hasRelic` asks the relic hook once** (it probed the
+  reflective Artifacts hook twice per call, and
+  `destinationsFor` calls it per temple).
+- **Removed, with grep proof:** the dead local
+  `factionHasPriestOf` in `driftDaily` — declared with a
+  comment promising a use the code never made; a repo-wide
+  grep finds exactly one occurrence (the declaration). A
+  tree-wide scan for unused private methods and unused
+  imports found nothing else to remove.
+- **Legibility:** the "Found a religion" javadoc sat on
+  `marriageDoctrinePlural` (stacked over that method's own
+  javadoc) — it now sits on `foundReligion`, where it always
+  belonged. §-traceability completed for the classes that
+  carried none: `CureMath` (§F13.7 interlock), `RecordFormat`
+  (§F11.7/§F13.11 interface law), `HookRetryMath` +
+  `RetryableHook` (§F12), `ChatCapture` (pointer to this
+  changelog lineage), `FaithStore` (frozen-key note).
+  `ARCHITECTURE.md` added at the repo root: entry points,
+  manager map, seams, state homes, refactor invariants.
+- **Deliberately left alone:** `FaithManager` is NOT split —
+  it is the single owner of the one store, its public
+  signatures are the reflective API other plugins bind to,
+  and a split would churn every seam for no behavioural
+  gain; the ARCHITECTURE map carries the navigation instead.
+  `priestPresent`'s per-rite census scan stays (player-
+  initiated rites only, early-exits on first match — not a
+  loop hot path). `nearestTemple*` still parses locRefs per
+  call (player-action paths; a location cache would need
+  invalidation rules for no measured win). `citizenFaithCounts`
+  keeps its per-call census contract — batching landed at the
+  paged-render call site that actually multiplied it.
+  The hub's five render-state session maps the 1.2.10
+  re-audit noted surviving a relog stay as they are: nothing
+  armed, monetary or gate-bearing reads them, and session
+  lifecycle is not this pass's brief.
+- **Renumbering.** §F14 (the vampire-church law) remains
+  reserved and unwritten. This code-quality build takes
+  1.2.11, the number the 1.2.10 entry reserved for the
+  vampire-church package; that package renumbers to
+  **1.2.12**.
+
+Tests: 102/102 both variants — the same count as 1.2.10, no
+test touched (the suite pins the pure logic and codecs; the
+manager paths changed here are Bukkit-bound, and their
+equivalence rests on the shared-rule construction above and
+the benchmark's identical checksums). Trees byte-identical
+except the plugin.yml version line.

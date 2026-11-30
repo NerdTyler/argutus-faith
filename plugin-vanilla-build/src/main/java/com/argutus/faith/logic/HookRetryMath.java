@@ -3,7 +3,8 @@ package com.argutus.faith.logic;
 import java.util.Collection;
 
 /**
- * Audit sweep 1.2.2 (MED-6a) \u2014 the hook retry driver's decision logic,
+ * Audit sweep 1.2.2 (MED-6a) \u2014 the hook retry driver's decision logic
+ * (the machinery behind FAITH-SPEC \u00a7F12's graceful degradation),
  * pure and tested. Copied in semantics from ArgutusNpcs 1.4.2
  * (HookRetryMath / RetryableHook / HookRetryDriver): a TRANSIENT outcome
  * (target plugin absent, present but not yet enabled, manager/provider
