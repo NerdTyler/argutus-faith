@@ -41,6 +41,18 @@ class RecordFormatTest {
                 .contains("Insular · founded by PLAYER"));
     }
 
+    /** §F16: the directory's rites lines take the caller's EFFECTIVE verdict — a state cult under a vampire leader advertises bestowal even though its carried stamp is false. */
+    @Test void directoryLinesCarryTheEffectiveVerdict() {
+        Religion r = religion(true, "", "ACTIVE");
+        List<String> stamped = RecordFormat.directoryLines(r, true);
+        assertTrue(stamped.contains("Rites: BESTOWS vampirism — a vampire's church; never cures"));
+        assertTrue(stamped.contains("Blessing: removed — a vampire's church"));
+        List<String> unstamped = RecordFormat.directoryLines(r, false);
+        assertTrue(unstamped.contains("Rites: cures vampirism"));
+        // The one-arg form still reads the raw carried stamp (§F14 behaviour for pure contexts).
+        assertEquals(RecordFormat.directoryLines(r, r.founderStamped()), RecordFormat.directoryLines(r));
+    }
+
     /** FA-01: a heresy shows its STATE beside its parentage — the parentage line is additional, never a replacement. */
     @Test void heresyShowsStateBesideParentage() {
         List<String> lines = RecordFormat.directoryLines(religion(true, "parent_faith", "HISTORICAL"));

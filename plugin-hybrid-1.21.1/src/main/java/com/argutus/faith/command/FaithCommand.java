@@ -388,6 +388,17 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 p.sendMessage("§c[Faith] No player or citizen named '" + targetName + "'.");
                 return true;
             }
+            case "registry" -> {
+                if (!sender.hasPermission("argutusfaith.admin")) { sender.sendMessage("§cAdmin only."); return true; }
+                if (args.length < 2) { sender.sendMessage("§eUsage: /faith registry <status|verify|setowner <religionId> <VANILLA|HYBRID>>"); return true; }
+                switch (args[1].toLowerCase()) {
+                    case "status" -> sender.sendMessage("§e[Faith] " + manager.registryStatus());
+                    case "verify" -> sender.sendMessage("§e[Faith] " + manager.registryVerify());
+                    case "setowner" -> { if (args.length < 4) sender.sendMessage("§cUsage: /faith registry setowner <religionId> <VANILLA|HYBRID>"); else sender.sendMessage("§e[Faith] " + manager.registrySetOwner(args[2], args[3].toUpperCase())); }
+                    default -> sender.sendMessage("§cUsage: /faith registry <status|verify|setowner>");
+                }
+                return true;
+            }
             case "founderstamp" -> {
                 // §F14.2 (1.2.12): the admin correction surface for
                 // the backfill's UNRESOLVED list (§F13.11 precedent:

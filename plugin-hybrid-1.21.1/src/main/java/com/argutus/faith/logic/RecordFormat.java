@@ -36,6 +36,18 @@ public final class RecordFormat {
      * parentage as an ADDITIONAL line, never instead of the state.
      */
     public static List<String> directoryLines(Religion r) {
+        return directoryLines(r, r.founderStamped());
+    }
+
+    /**
+     * The directory field set with the caller's vampire-church
+     * verdict (§F16): the manager passes its EFFECTIVE read
+     * (FaithManager.vampireChurch — founder stamp for ordinary
+     * faiths, the live leader derivation for a state cult), so the
+     * advertised rites are the ones the gates will actually apply.
+     * The one-arg form keeps the raw stamp read for pure contexts.
+     */
+    public static List<String> directoryLines(Religion r, boolean vampireChurch) {
         List<String> lines = new ArrayList<>();
         lines.add("id: " + r.id());
         lines.add("Tenets: " + String.join(", ", r.tenets()));
@@ -47,8 +59,8 @@ public final class RecordFormat {
         // level only; the per-temple leader suspension never prints
         // here, exactly as the cure's does not.
         CureMath.Posture posture = CureMath.posture(r.tenets());
-        lines.add(VampireChurchMath.religionRitesLine(posture, r.founderStamped()));
-        lines.add(VampireChurchMath.religionBlessingLine(posture, r.founderStamped()));
+        lines.add(VampireChurchMath.religionRitesLine(posture, vampireChurch));
+        lines.add(VampireChurchMath.religionBlessingLine(posture, vampireChurch));
         return lines;
     }
 

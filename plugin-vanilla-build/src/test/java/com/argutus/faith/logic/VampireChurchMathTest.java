@@ -353,4 +353,50 @@ class VampireChurchMathTest {
         assertTrue(VampireChurchMath.sireCooldownElapsed(stamped, stamped + 7 * day, 7));  // day 7: yes
         assertTrue(VampireChurchMath.sireCooldownElapsed(0, stamped, 7));                   // never bestowed: eligible
     }
+
+    // ------------------------------------------------------------ state cults (§F16)
+
+    @Test void stateCultDerivesFromCurrentLeader() {
+        // §F16 (Tyler's law, 2026-12-03): the cult has no founder —
+        // its carried stamp (FALSE from the §F14 rung-1 derivation)
+        // does NOT govern while a live leader read exists.
+        assertTrue(VampireChurchMath.effectiveVampireChurch(true, Boolean.TRUE, false));
+        // The leadership flip unmakes it on the next read — nothing stored, nothing stale.
+        assertFalse(VampireChurchMath.effectiveVampireChurch(true, Boolean.FALSE, false));
+        // The leader read outranks even a TRUE carried stamp: a mortal
+        // successor ends the vampire cult until the blood returns.
+        assertFalse(VampireChurchMath.effectiveVampireChurch(true, Boolean.FALSE, true));
+        assertTrue(VampireChurchMath.effectiveVampireChurch(true, Boolean.TRUE, true));
+    }
+
+    @Test void stateCultFallsBackToStampWhenLeaderUnreadable() {
+        // Hook dark / faction gone / leaderless: degrade to §F14, never guess.
+        assertTrue(VampireChurchMath.effectiveVampireChurch(true, null, true));
+        assertFalse(VampireChurchMath.effectiveVampireChurch(true, null, false));
+    }
+
+    @Test void nonCultFaithsIgnoreTheLeaderRead() {
+        // §F14 untouched for ordinary faiths: the founder stamp is
+        // the whole law, whatever any faction leader happens to be.
+        assertTrue(VampireChurchMath.effectiveVampireChurch(false, Boolean.FALSE, true));
+        assertFalse(VampireChurchMath.effectiveVampireChurch(false, Boolean.TRUE, false));
+        assertFalse(VampireChurchMath.effectiveVampireChurch(false, null, false));
+    }
+
+    @Test void cultVerdictComposesIntoTheAvailabilityLaw() {
+        // End-to-end at the pure layer: a vampire-led cult BESTOWS
+        // (never SUSPENDED — the stamp slot is filled by the
+        // derivation, so the leader gate never sees it), and a
+        // mortal-led cult cures under the ordinary composition.
+        boolean vampCult = VampireChurchMath.effectiveVampireChurch(true, Boolean.TRUE, false);
+        assertEquals(VampireChurchMath.RiteStanding.BESTOWS,
+                VampireChurchMath.cureAvailability(CureMath.Posture.STANDARD, vampCult, false));
+        assertEquals(VampireChurchMath.BlessingStanding.REMOVED_FOUNDER,
+                VampireChurchMath.blessingAvailability(CureMath.Posture.STANDARD, vampCult, false));
+        assertEquals(VampireChurchMath.WardForm.MANTLE,
+                VampireChurchMath.wardForm(vampCult, false));
+        boolean mortalCult = VampireChurchMath.effectiveVampireChurch(true, Boolean.FALSE, false);
+        assertEquals(VampireChurchMath.RiteStanding.CURES,
+                VampireChurchMath.cureAvailability(CureMath.Posture.STANDARD, mortalCult, false));
+    }
 }

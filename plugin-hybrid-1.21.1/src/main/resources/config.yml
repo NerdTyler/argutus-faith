@@ -38,6 +38,9 @@ prophet:
   daily-chance: 0.03             # ~1 per server per month (§F1)
   min-citizens-of-faith: 5
 
+fade:
+  historical-days: 30            # §F6: a faith with no temples and no priests for this many days fades to HISTORICAL. §F15: judged by the owner-run religion beat from BOTH servers' summaries (the X was named "(config)" in §F6 but never shipped a key before 1.2.13's fix wave; 30 chosen, reversible)
+
 hierarchy:
   censure-per-war-day: 5         # §F10 Theocracy censure accrual while at war with a violated tenet
   fascist-schism-daily-chance: 0.02
@@ -143,3 +146,14 @@ seeded-religions:
 # founding GUI gains an explicit doctrine slot in a follow-on; default is
 # monogamous). Seeded religions carry their doctrine in seeded-religions above.
 marriage-doctrines: {}
+
+# §F15 cross-server registry (Shard-and-Refresh). server-id is REQUIRED:
+# a blank/mismatched id refuses registry mode (local-only degraded).
+registry:
+  enabled: true
+  shared-dir: "shared/faith-registry"
+  server-id: ""
+  lock-stale-seconds: 30
+  lock-wait-millis: 250
+  owner-failover-hours: 26
+  summary-refresh-minutes: 15

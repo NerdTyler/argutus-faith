@@ -2714,3 +2714,304 @@ line.
 
 Tests: 139/139 both variants (135 shipped pins + 4 new).
 Trees byte-identical except the plugin.yml version line.
+
+## F15. Cross-server registry — one registry, two worlds (Tyler's "Finish it all" order, 2026-11-30; IMPLEMENTED in ArgutusFaith 1.2.13, 2026-11-30)
+
+Designed in CROSS-SERVER-DESIGN.md (Wave 2 brief 4 of 5); this chapter
+quotes that brief. The Shard-and-Refresh spine: shared state lives as ONE
+FILE PER RECORD (named by immutable id/UUID) in `shared/faith-registry/`;
+load-fresh-on-read for every standing/legal-effect read; atomic temp +
+rename writes; revision + writer-stamped mutation under a per-record
+lock (stale-steal after `registry.lock-stale-seconds`, default 30,
+steal logged `REGISTRY_LOCK_STOLEN`); revision mismatch = abort, reload,
+retry ONCE, then fail honestly; no cached second copy of any shared figure.
+
+- **What crosses.** Religion records (identity, tenets, founder,
+  founder-vampire stamp, state, holy-site REFERENCES) and player records
+  (declared faith + full PilgrimState) are SHARED, one file per record.
+  Citizen adherence, drift progress and NPC sire stamps stay LOCAL per
+  world (JC-1): only the religion ids they name are shared. Temples stay
+  LOCAL; each server publishes a single-writer per-server temple summary
+  (`registry/summaries/<server>.yml`). Faction settlements are Brief 5's.
+- **§F9 presence (JC-2).** Presence evidence is judged PER-WORLD against
+  the shared registry: local census share (10%) or a local temple. The
+  other world's citizens/temples never satisfy this world's gate.
+- **Holy sites (JC-6).** Site entries `{server, temple-id, kind}` are
+  global facts in the shared religion record; `destinationsFor` offers
+  only THIS server's sites as declare targets.
+- **Pilgrimage hop (JC-7).** An active pilgrimage LAPSES on server hop
+  under §F13.3's displacement rule; the registry carries the record, not
+  the road.
+- **§F14 integrity (JC-3).** Every locked vampire-law number and gate
+  from 1.2.12 stands unmoved (urging 0.5/day, ward 30 min / offering 25,
+  NPC officiation radius 48, §F9 10% / 30d / 14d, §F13's table). The
+  founder stamp is a property of the SHARED religion record, written
+  ONCE (founding or the offline merge). A shared record with NO founder
+  stamp is NEVER derived at boot: it reads not-stamped and logs
+  `FOUNDER_STAMP_MISSING` until the merge/admin path writes one. The
+  §F14 backfill ladder runs EXACTLY ONCE, inside the offline merge,
+  never at boot on either server (in registry mode the manager's boot
+  backfill is disabled for shared records).
+- **Beats.** Citizen-local beats stay local on both servers. Religion-
+  level beats (fade judged from BOTH servers' summaries, heresy
+  resolution, ACTIVE transitions) are owner-run; beat duty is claimed
+  per-cycle via a heartbeat failover lease (`registry.owner-failover-hours`,
+  default 26, JC-12) — claimed per-cycle, never as ownership. Prophet
+  rolls stay per-server (~1/world/month, JC-4); only the founding is a
+  registry write. Founding ids gain a random suffix ONLY on collision
+  (JC-5). Conflicting player declarations: later timestamp wins, vanilla
+  on a tie, logged (JC-9).
+- **Justice seam (JC-10).** `tenetsOf(String)` is ADDED to the Faith
+  plugin class in 1.2.13 (absent in 1.2.12), registry-backed and loaded
+  fresh; `stateFaithOf` / `majorityFaithOf` keep their signatures, the
+  latter per-world.
+- **Offline merge (`FaithRegistryMerge`, build-only in 1.2.13 — do NOT
+  run on live data outside the deploy window).** Both servers stopped,
+  backups first. Seeded four unify per id with stamp present-FALSE
+  (seeded are never founder-stamped); VANILLA is canonical (scalar
+  divergence → vanilla wins, logged; all four seeds owned by VANILLA,
+  JC-8). Player religions union by id; same-id/different-founder keeps
+  vanilla's id and re-ids hybrid's with local references remapped. The
+  §F14 ladder runs ONCE inside the merge (guard: merged marker +
+  report presence refuses any re-run; the tool instance refuses a
+  second ladder pass). The merge report (counts, divergences +
+  winners, every stamp decision with its rung, unresolved list) is
+  written to `registry/merge-report.txt` BEFORE anything installs and
+  acts as the boot gate: unresolved religions abort the install, and a
+  1.2.13 boot without a merge report runs local-only degraded.
+- **Admin.** `/faith registry status|verify|setowner <id> <VANILLA|HYBRID>`
+  (text/console, §F13.11 pattern). No GUI panel for registry internals
+  in 1.2.13 (JC-11 — named parity debt).
+- **Config.** New `registry:` block: `enabled`, `shared-dir`,
+  `server-id` (REQUIRED — blank/mismatched refuses registry mode),
+  `lock-stale-seconds: 30`, `lock-wait-millis: 250`,
+  `owner-failover-hours: 26`, `summary-refresh-minutes: 15`.
+- **Failure modes.** Corrupt shared record → gates read ABSENT
+  (fail-closed), `REGISTRY_RECORD_CORRUPT` logged, file quarantined by
+  rename, nightly backup is the restore. Mount down / no merge report
+  → local-only degraded mode; shared-state mutations refused.
+  Persecution evidence stays per-server and there are no global
+  adherent counts — named gaps, inherited from the brief.
+
+### F15 fix addendum — registry wiring completion (2026-11-30, version STAYS 1.2.13; the fresh audit's HOLD lifted item by item)
+
+The first 1.2.13 build's registry was write-frozen after the merge (audit
+L1–L5). This addendum records the completion build that replaced it in
+`staged-cross4/` before anything shipped. Suites: 169/169 counted per variant
+(156 baseline + 6 fix-wave manager-level pins + 7 fix-wave-2 conflict
+pins, the seventh — stamp-vs-cure in one window — added at the 2026-12-02
+re-verification, which re-ran both suites green from surefire; the vanilla
+tree additionally runs a 1-test HarnessProbeTest outside the count;
+pins 11/13/14/16 rewritten at manager level — no pin asserts a
+literal against itself).
+
+- **L1 — full write coverage.** `FaithManager.save()` is the single
+  persistence boundary, and in registry mode it now writes through:
+  every religion/player content change since the last synced form is
+  pushed via revision-checked registry writes (fresh-load comparison,
+  STALE reload + retry once, failures logged `REGISTRY_SYNC_FAILED`
+  and retried on the next save; CORRUPT records never overwritten).
+  Player standing reads (`playerFaithOf`, `pilgrimState`, and the
+  blessing/ward/cure seam reads) are load-fresh, as are the urging
+  trigger's stamp+state in the drift pass (one fresh read per target
+  faith per pass), the censure parent/state reads, the heresy parent,
+  and the §F9 switch existence/choosability checks. Covered paths:
+  founding (owner = founding server), cult founding, heresy spawn +
+  resolution state, ACTIVE↔HISTORICAL transitions (incl. cult
+  collapse), the admin founder-stamp correction (transactional; it can
+  no longer self-revert on a refreshed read), holy-site registration
+  and rededication/R53 transfer (transactional append/remove on both
+  faiths' shared lists via the temple-diff in the same sync), and
+  every player rite — join/leave, cure state changes, blessing
+  grants, ward grants, bestowal effects, and the whole PilgrimState
+  (declare/rite/close/lapse/confirmation/relapse). Genuinely
+  LOCAL-ONLY by the brief, named with their calls: citizen adherence
+  + drift progress + NPC sire stamps (JC-1); temples themselves
+  (§3.4 — only their holy-site REFERENCES cross); faction
+  settlements (Brief 5, §3.5); the persecution ledger (§3.5 named
+  gap); per-server summaries/heartbeats (single-writer by design).
+- **L1(c) — three-way conflict branch (fix wave 2, targeted re-audit).**
+  The first fix wave's sync still overwrote a concurrent same-record
+  change whole: when BOTH servers dirtied the same record between syncs
+  (fresh registry revision ≠ baseline ≠ local), the second saver erased
+  the first's change (stamp, cure state, blessing) with no trace. The
+  sync now keeps each baseline as a CONTENT FIELD MAP beside the
+  serialized form and, for any baselined record the registry has also
+  moved, runs the pure three-way merge `logic/ThreeWayMerge` over
+  baseline / fresh / local — on both the religion leg and the player
+  leg (PilgrimState fields diff as `pilgrim.<key>`). **Merge rule:**
+  a field changed ONLY locally applies onto the fresh record
+  (field-level merge, written revision-checked, STALE re-merges once);
+  a field changed ONLY in the registry is taken from fresh; a field
+  changed on BOTH sides to the SAME value is not a conflict; a field
+  changed on both sides to DIFFERENT values is a CONFLICT — the
+  registry (fresh) version stands for that field. **Conflict surface:**
+  the displaced local change is never silently dropped — the sync logs
+  `REGISTRY_SYNC_CONFLICT` naming the record id, the field, both
+  values, and their provenance (this server vs the fresh record's
+  writer) to the console AND the local Faith event log, where an
+  operator can see it and re-apply; the record then baselines to the
+  merged result and the local picture is replaced by it, so a
+  subsequent legitimate change syncs normally (no wedge, no repeat
+  conflict). No new persistence format: the merge diffs the same
+  content forms the sync already compares, and merged records rebuild
+  through the existing codecs. Records with no sync baseline keep the
+  original whole-record path; local-only mode is untouched (the sync
+  exists only in registry mode). Pins (manager level, two real
+  FaithManager instances over one shared dir): different-fields on
+  the same religion record ⇒ both changes survive both syncs;
+  same-field religion conflict ⇒ registry stands, conflict logged
+  with the field named, displaced change in the event log, next
+  change still syncs; the same pair on the player leg (faith vs cure
+  state; faith vs faith). **Heresy ids (same collision shape):**
+  child ids minted from the per-server `heresySeq` could collide
+  across servers for different children; the candidate id is now made
+  cross-server unique at mint time via the JC-5 founding pattern
+  (`RegistryMath.foundingId` — checked against the local store AND
+  the registry, random suffix only on collision). Pin: two instances
+  heresying the same parent mint different ids, both records land in
+  the registry.
+- **L2 — degraded refusals wired.** Every shared-state mutation entry
+  (founding, cult founding, heresy spawn, founder-stamp correction,
+  join/leave, player cure/blessing/ward, bestowal offer/accept,
+  player pilgrimage declare/rite/close/abandon/lapse) consults the
+  refusal first: a CONFIGURED registry that is unreachable refuses
+  with `FAILED: REGISTRY UNAVAILABLE … (§F15 §10)` and persists
+  nothing shared; citizen/temple local function continues.
+  `registry.enabled: false` remains plain local-only 1.2.12 (nothing
+  is shared, so nothing refuses). Availability is re-read at WRITE
+  time: a mount lost mid-run degrades the manager at the next
+  mutation (logged `REGISTRY_DEGRADED`), and a returned mount
+  re-verifies (§7.5 checks) before registry mode resumes
+  (`REGISTRY_REVERIFIED`).
+- **L3 — beats actually run.** `runDaily` gains the owner-run
+  religion beat: the §F6 fade judged from BOTH servers' summaries
+  (temple + priest counts summed; summaries now carry a priest count)
+  with a templeless-day counter carried in the registry record
+  (registry-map only — the local codec is untouched) against
+  `fade.historical-days: 30` (JUDGMENT CALL: §F6 named the span
+  "(config)" but no key ever shipped; 30 chosen, reversible). Only
+  the owner or the failover leaseholder performs religion-level
+  effects; cult collapse's ACTIVE→HISTORICAL transition is gated the
+  same way (its settlement clearing stays local). The minute tick
+  publishes heartbeats every tick and republishes summaries on the
+  `registry.summary-refresh-minutes` cadence (read fresh, honoured);
+  temple changes republish immediately. Heresy temple CONTEST
+  marking stays per-server by design (§6: contested flags are local
+  writes on the temple's own server; the resolution inputs are the
+  local settlement + temple set, idempotent).
+- **L4 — real pins.** Pins 11/13/14/16 now drive production paths
+  through two real FaithManager instances over one shared directory
+  (test harness: proxy Bukkit + fake Factions/Npcs/Races hooks):
+  pin 11 asserts the urging RATE through `runDaily`→`driftDaily`
+  (0.5 stamped+ACTIVE; 0.15 after an external HISTORICAL flip);
+  pin 13 the fade beat (fresh owner heartbeat ⇒ peer performs no
+  fade; stale >26h ⇒ peer claims the cycle lease, fades exactly
+  once, owner unmoved; owner runs lease-free); pin 14 the shared
+  holy-site list + production `destinationsFor` filtering; pin 16 a
+  degraded manager's actual refusals (founding/stamp/join/rite)
+  with local citizen drift still converting.
+- **L5 — merge install completes.** `FaithRegistryMerge.main` checks
+  EVERY install write's Status — any failure aborts by name with
+  `merged.marker` unwritten — and saves BOTH local stores back
+  (hybrid with its re-id remap incl. driftProgress + remnants,
+  vanilla as merged) before the marker is written.
+- **Smalls.** S1: corrupt reads ABSENT at the manager layer too
+  (the boot cache no longer masks a quarantined record; MISSING
+  drops a baseline-known record). S2: an unwritten lock meta reads
+  YOUNG, never stale (the create-window steal race is closed), and
+  the steal line names the victim from the meta; steals are drained
+  into the local Faith event log as well as the shared one. S5:
+  merge pilgrim field gaps closed (blessing/ward survive the
+  active-side journey pick; certainty/inspiration merge by later
+  `until`; driftProgress/remnants remap on re-id). S7: the merge
+  stamp oracle judges CITIZEN founders by `deriveCitizenStamp`
+  (current-subrace collapse), never the player ladder; absent
+  citizen data lands UNRESOLVED, never a wrong verdict. S8:
+  summary/heartbeat writes are atomic-move; lease claims are taken
+  under the religion's per-record lock.
+- **S6 — AWAITING TYLER'S RULING (not changed).** The §7.2-vs-§7.5
+  contradiction stands as built: per §7.2, a rung-5 UNRESOLVED stamp
+  writes FALSE + a `FOUNDER_STAMP_UNRESOLVED` report line and the
+  install proceeds; only DEFER verdicts and missing seededs abort.
+  §7.5's "names zero unresolved religions" sentence says the
+  opposite. The build follows §7.2 until Tyler rules.
+- **§F14 discipline held.** No §F14 number, gate, or rite rule moved
+  (urging 0.5, ward 30 min / offering 25, radius 48, §F9 10% / 30d /
+  14d verified in config); the registry wiring lives in the
+  persistence/read layer around the rite logic. Bytecode signatures
+  vs the held 1.2.13 build: purely additive. Local-only mode
+  (`registry.enabled: false`) is behaviour-identical to 1.2.12:
+  every fix-wave path is gated on registry activity/expectation.
+
+## Changelog — 1.2.13 the Cross-Server Faith Registry (2026-11-30)
+
+Both variants (1.2.13 / 1.2.13-hybrid1). Wave 2 item 4, per
+CROSS-SERVER-DESIGN.md, folding into §F15 above. New: RegistryStore
+(Shard-and-Refresh spine), RegistryMath, HolySiteRef,
+PlayerRegistryRecord, the Religion registry envelope (revision /
+writer / owner-server / holy-sites), FaithRegistryMerge offline tool,
+registry config block, `/faith registry` admin leg, `tenetsOf(String)`
+added (JC-10). §F14 (1.2.12) law untouched: no number or gate moved.
+Suites: 169/169 counted per variant (139 baseline + 17 §F15 pins covering
+brief §11 pins 1–16 + JC-5, + 6 fix-wave manager pins, + 7 fix-wave-2
+conflict pins; pins 11/13/14/16
+rewritten at manager level by the §F15 fix addendum above, which also
+records the L1–L5 wiring completion and the L1(c) conflict branch). Trees byte-identical except the
+plugin.yml version line. NOT deployed; the offline merge was built
+but NOT run.
+
+## F16. State cults follow the leader — the leader-derived vampire nature (Tyler, 2026-12-03; IMPLEMENTED in ArgutusFaith 1.2.14, 2026-12-03)
+
+Tyler's law, stated as a general rule: **"Update state cults based on
+the leader."** A faction's STATE cult derives its vampire nature from
+the faction's CURRENT leader — a vampire leader makes the state cult
+a vampire church; a mortal successor unmakes it. The Cult of Argutus
+is the proof case: Tyler leads Argutus and is a vampire, yet the cult
+read as a mortal faith.
+
+Why §F14 could not see it: the cult record is raised by the state
+itself (foundStateCult — founderType NPC, blank founderId), so the
+§F14.2 ladder's rung 1 stamps it FALSE at derivation and no code path
+ever recomputes a carried stamp. The §F14.1 holder-leader gate is a
+TEMPLE gate — it suspends cures and blessings at temples HELD by a
+vampire-led faction and lends them the Mantle — but it never makes
+the cult itself a vampire church: no bestowal, and the directory
+still advertised cures. The founder-stamp model has no founder to
+read for a state cult; the leader is the only person the cult's
+nature can follow.
+
+The mechanism (one read, composed fresh, nothing stored):
+
+- `VampireChurchMath.effectiveVampireChurch(stateCult,
+  cultLeaderVampire, founderStamp)` is the pure verdict: non-cult →
+  the founder stamp, exactly as §F14 wrote it; cult → the live
+  leader read when it can be made, else the carried stamp as
+  fallback (a dark hook degrades to §F14 behaviour, never a guess).
+- `FaithManager.vampireChurch(Religion)` composes it: for a cult,
+  the faction id is parsed from the record's own id
+  (CULT_OF_STATE:<factionId>) and the leader's blood is read live
+  through FactionsHook.byId + RacesHook.isVampire — the same seams
+  the §F14.1 holder gate already reads. Because nothing is written,
+  a leadership change re-derives the cult on the very next read;
+  there is no stale flag to hunt down.
+- Every §F14 consumer moved from the raw stamp to this read: the
+  cure and blessing standings, the ward's form, all three bestowal
+  gates (player offer, citizen quote, citizen rite), NPC
+  officiation's mode, urging (the temple readout and the drift
+  rate), the directory's rites/blessing lines (RecordFormat gained
+  an overload taking the caller's verdict), and the hub's ward and
+  bestow panels. Bookkeeping is untouched: the backfill, the
+  registry merge's derivation, and /faith founderstamp still govern
+  the STORED stamp — for a cult the stored stamp is now only the
+  fallback for when the live read cannot be made.
+
+Consequences, stated plainly: while Argutus is vampire-led, the Cult
+of Argutus bestows and never cures, its blessing is removed, its
+ward speaks the Mantle of the Dead, and its priests urge. The day a
+mortal takes the faction, the cult returns to the ordinary law on
+the next read — cures per its tenets, the blessing restored — with
+no admin action and no data edit. The §F14.1 holder suspension is
+unchanged and still applies independently at temples a vampire-led
+faction holds for OTHER faiths. No §F14 number moved: costs, tiers,
+radii, caps and cooldowns are exactly as 1.2.12/1.2.13 left them.

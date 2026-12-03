@@ -19,6 +19,13 @@ public final class Religion {
      * and no code path ever recomputes a carried stamp.
      */
     private Boolean founderVampire;
+    // §F15 registry envelope (shared records only; absent from local maps unless set)
+    private long registryRevision; private String registryWriter="", ownerServer="";
+    /** §F15 fix wave: consecutive templeless+priestless days as judged by the owner-run
+     * religion beat (§F6 fade counter). Registry-map ONLY — never in the local codec,
+     * so local-only mode's faith.yml stays bit-for-bit 1.2.12. */
+    private int templelessDays;
+    private final java.util.List<HolySiteRef> holySites=new java.util.ArrayList<>();
 
     public Religion(String id, String name, String founderType, String founderId,
                     List<String> tenets, boolean proselytizing, long createdAt) {
@@ -76,4 +83,14 @@ public final class Religion {
     public String state() { return state; } public void setState(String v) { state = v; }
     public String holyText() { return holyText; } public void setHolyText(String v) { holyText = v == null ? "" : v; }
     public void setName(String v) { name = v; }
+    public void setId(String v) { id = v; }
+    // §F15 envelope + holy-site references
+    public long registryRevision(){return registryRevision;} public void setRegistryRevision(long v){registryRevision=v;}
+    public String registryWriter(){return registryWriter;} public void setRegistryWriter(String v){registryWriter=v==null?"":v;}
+    public String ownerServer(){return ownerServer;} public void setOwnerServer(String v){ownerServer=v==null?"":v;}
+    public java.util.List<HolySiteRef> holySites(){return holySites;}
+    /** Registry codec: toMap PLUS envelope + holy-sites, always present (a shared record missing founder-vampire is CORRUPT for gates, §F15 JC-3). */
+    public int templelessDays(){return templelessDays;} public void setTemplelessDays(int v){templelessDays=Math.max(0,v);}
+    public Map<String,Object> toRegistryMap(){Map<String,Object> m=toMap();m.put("revision",registryRevision);m.put("writer",registryWriter);m.put("owner-server",ownerServer);m.put("templeless-days",templelessDays);java.util.List<Map<String,Object>> hs=new java.util.ArrayList<>();holySites.forEach(x->hs.add(x.toMap()));m.put("holy-sites",hs);return m;}
+    @SuppressWarnings("unchecked") public static Religion fromRegistryMap(Map<String,Object> m){Religion r=fromMap(m);r.registryRevision=m.get("revision") instanceof Number n?n.longValue():1;r.registryWriter=String.valueOf(m.getOrDefault("writer",""));r.ownerServer=String.valueOf(m.getOrDefault("owner-server",""));r.templelessDays=m.get("templeless-days") instanceof Number n?n.intValue():0;if(m.get("holy-sites") instanceof java.util.List<?> l)for(Object o:l)if(o instanceof Map<?,?> mm)r.holySites.add(HolySiteRef.fromMap((Map<String,Object>)mm));return r;}
 }

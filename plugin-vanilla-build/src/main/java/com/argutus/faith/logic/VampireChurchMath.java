@@ -54,6 +54,31 @@ public final class VampireChurchMath {
         return (founderStamp || holderLeaderVampire) ? WardForm.MANTLE : WardForm.WARD;
     }
 
+    // ------------------------------------------------------------ state cults (§F16)
+
+    /**
+     * The EFFECTIVE vampire-church verdict (FAITH-SPEC §F16, Tyler's
+     * law, 2026-12-03: "update state cults based on the leader"). A
+     * STATE cult (CULT_OF_STATE:*) has no founder of its own — the
+     * record is raised by the state with a blank founder — so its
+     * nature derives from its faction's CURRENT leader, read live:
+     * a vampire leader makes the cult a vampire church, a mortal
+     * leader unmakes it, and a leadership change re-derives the cult
+     * on the next read (nothing is stored, so nothing can go stale).
+     * When the live read is unavailable (null — a hook is dark, the
+     * faction is gone, or it stands leaderless), the carried founder
+     * stamp is the fallback, so the gate degrades to §F14 behaviour
+     * rather than guessing. Every non-cult faith reads its founder
+     * stamp exactly as §F14 wrote it — the leader derivation governs
+     * state cults only. The manager composes the inputs; every §F14
+     * gate consumes this verdict through FaithManager.vampireChurch.
+     */
+    public static boolean effectiveVampireChurch(boolean stateCult, Boolean cultLeaderVampire,
+                                                 boolean founderStamp) {
+        if (!stateCult) return founderStamp;
+        return cultLeaderVampire != null ? cultLeaderVampire : founderStamp;
+    }
+
     // ------------------------------------------------------------ directory lines (religion level)
 
     /** Per-religion rites line (§F14.5): the leader gate is per-temple and never appears at religion level. */

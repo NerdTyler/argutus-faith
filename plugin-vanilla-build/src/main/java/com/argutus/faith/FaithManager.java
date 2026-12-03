@@ -16,11 +16,16 @@ import com.argutus.faith.logic.SwitchGate;
 import com.argutus.faith.logic.Tenets;
 import com.argutus.faith.logic.VampireChurchMath;
 import com.argutus.faith.model.FactionSettlement;
+import com.argutus.faith.model.HolySiteRef;
 import com.argutus.faith.model.PilgrimState;
+import com.argutus.faith.model.PlayerRegistryRecord;
 import com.argutus.faith.model.Religion;
 import com.argutus.faith.model.Temple;
 import com.argutus.faith.store.FaithData;
 import com.argutus.faith.store.FaithStore;
+import com.argutus.faith.store.RegistryStore;
+import com.argutus.faith.logic.RegistryMath;
+import com.argutus.faith.logic.ThreeWayMerge;
 import org.bukkit.Location;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
@@ -58,6 +63,24 @@ public final class FaithManager {
     private final ArtifactsHook artifacts;
     private final FaithStore store;
     private FaithData data;
+    // §F15 registry state
+    private RegistryStore registryStore; private boolean registryActive=false, registryDegraded=false; private String serverId="";
+    // §F15 fix wave: registryExpected distinguishes a CONFIGURED registry that failed
+    // (degraded — shared-state mutations REFUSE, §10) from registry.enabled=false
+    // (plain local-only 1.2.12, nothing refused). Baselines are the last-synced
+    // serialized shared records; save() diffs against them and writes changes through.
+    private boolean registryExpected=false; private java.io.File registryRoot;
+    private final Map<String, String> syncedReligions = new HashMap<>();
+    private final Map<UUID, String> syncedPlayers = new HashMap<>();
+    // §F15 fix wave 2 (re-audit L1c): the same baselines as CONTENT FIELD MAPS —
+    // the three-way merge's baseline input, kept beside every string baseline.
+    private final Map<String, Map<String, Object>> syncedReligionFields = new HashMap<>();
+    private final Map<UUID, Map<String, Object>> syncedPlayerFields = new HashMap<>();
+    private final Map<UUID, String> playerOwners = new HashMap<>();
+    private final Map<UUID, String> syncedHolySites = new HashMap<>();
+    private long lastSummaryPublishMillis = 0; private int stealLinesDrained = 0;
+    public boolean registryActive(){return registryActive;} public String serverId(){return serverId;} public RegistryStore registryStore(){return registryStore;}
+    public List<String> tenetsOf(String religionId){ Religion r=religion(religionId); return r==null?List.of():new ArrayList<>(r.tenets()); }
     private final Random random = new Random();
 
     private static final List<String> EPITHETS = List.of("of the Open Hand", "of the Second Dawn",
@@ -76,17 +99,490 @@ public final class FaithManager {
 
     public void enable() {
         data = store.load();
-        seedReligions();
-        backfillFounderStamps();
+        initRegistry();
+        if (registryActive) {
+            // §F15: shared records REPLACE the local religion/player picture; citizen adherence + temples stay local (JC-1).
+            overlayRegistryPicture();
+            seedReligionsLocalOnly();
+        } else {
+            seedReligions();
+            // §F14 backfill runs ONLY in local mode; in registry mode the ladder lives in the offline merge (JC-3).
+            backfillFounderStamps();
+        }
         runMigration();
         save();
     }
+    private void seedReligionsLocalOnly(){ /* registry mode: seeds come from the merged registry; never seed locally */ }
+    private void initRegistry() {
+        registryActive=false; registryDegraded=false; registryExpected=false;
+        if (!cfg().getBoolean("registry.enabled", true)) { registryDegraded=true; return; }
+        serverId = cfg().getString("registry.server-id", "");
+        if (!"VANILLA".equals(serverId) && !"HYBRID".equals(serverId)) {
+            plugin.getLogger().warning("REGISTRY DEGRADED: registry.server-id must be VANILLA or HYBRID (was '" + serverId + "') — running local-only, shared-state mutations refused.");
+            registryDegraded=true; registryExpected=true; return;
+        }
+        registryExpected=true;
+        String dir = cfg().getString("registry.shared-dir", "shared/faith-registry");
+        java.io.File root = new java.io.File(dir); if (!root.isAbsolute()) root = new java.io.File(plugin.getDataFolder().getParentFile().getParentFile(), dir);
+        registryRoot = root;
+        registryStore = new RegistryStore(root, cfg().getLong("registry.lock-stale-seconds", 30), cfg().getLong("registry.lock-wait-millis", 250));
+        boolean merged = new java.io.File(root, "merge-report.txt").exists();
+        if (!merged && !data.religions.isEmpty()) {
+            plugin.getLogger().warning("REGISTRY DEGRADED: shared registry at " + root + " has no merge-report.txt — the offline merge (§F15 §7) has not run; running local-only, shared-state mutations refused.");
+            registryDegraded=true; return;
+        }
+        if (!merged) { registryDegraded=true; return; } // fresh install with no local data: local-only until merge
+        registryActive=true;
+        plugin.getLogger().info("REGISTRY ACTIVE: server=" + serverId + " dir=" + root);
+    }
+
+    /** §F15 fix wave: the boot/re-verify overlay — shared religion + player records
+     * REPLACE the local picture and become the sync baselines, so the first save()
+     * after boot never pushes a stale local copy over the merged registry. Local
+     * religions with no registry record are named, never silently carried. */
+    private void overlayRegistryPicture() {
+        Set<String> sharedIds = new HashSet<>();
+        List<Religion> shared = registryStore.loadAllReligions();
+        for (Religion r : shared) {
+            sharedIds.add(r.id());
+            data.religions.put(r.id(), r);
+            syncedReligions.put(r.id(), registryReligionForm(r));
+            syncedReligionFields.put(r.id(), religionFields(r));
+            if (r.founderVampire() == null) plugin.getLogger().warning("FOUNDER_STAMP_MISSING faith=" + r.id() + " — shared record carries no founder stamp; gates read it as NOT founder-stamped until the merge/admin path writes one (JC-3). NO boot derivation is performed for shared records.");
+        }
+        for (String id : data.religions.keySet())
+            if (!sharedIds.contains(id)) plugin.getLogger().warning("REGISTRY_LOCAL_ONLY faith=" + id + " — present in the local store but NOT in the shared registry (founded during a degraded window?); it stays local-only until the merge/admin path carries it over.");
+        for (PlayerRegistryRecord pr : registryStore.loadAllPlayers()) {
+            if (pr.pilgrim() != null) data.pilgrims.put(pr.pilgrim().key(), pr.pilgrim());
+            if (pr.faith() == null || pr.faith().isEmpty()) data.playerFaith.remove(pr.player());
+            else data.playerFaith.put(pr.player(), pr.faith());
+            playerOwners.put(pr.player(), pr.ownerServer());
+            syncedPlayers.put(pr.player(), registryPlayerForm(pr.faith(), pr.pilgrim(), pr.pilgrimWorld()));
+            syncedPlayerFields.put(pr.player(), playerFields(pr));
+        }
+        snapshotHolySiteBaseline(shared);
+    }
+
+    /** The holy-site baseline is what the REGISTRY records actually carry for THIS
+     * server — never what the local temple set claims. A temple raised during a
+     * degraded window is absent here, so its append lands on the next save after
+     * re-verify instead of being baselined away. */
+    private void snapshotHolySiteBaseline(List<Religion> shared) {
+        syncedHolySites.clear();
+        Map<String, Religion> byId = new HashMap<>();
+        for (Religion r : shared) byId.put(r.id(), r);
+        for (Temple t : data.temples.values()) {
+            if (!t.holySite()) continue;
+            Religion r = byId.get(t.religionId());
+            if (r != null && r.holySites().stream().anyMatch(x -> x.server().equals(serverId) && x.templeId().equals(t.id().toString())))
+                syncedHolySites.put(t.id(), t.religionId());
+        }
+    }
+
+    /** Canonical CONTENT forms for dirty-checking (revision/writer excluded — they are
+     * envelope, not content; key order is fixed by the codecs, equality only). */
+    private static String registryReligionForm(Religion r) {
+        return String.valueOf(r.toMap()) + "|owner=" + r.ownerServer() + "|sites=" + r.holySites() + "|templeless=" + r.templelessDays();
+    }
+    private static String registryPlayerForm(String faith, PilgrimState st, String world) {
+        return faith + "|" + (st == null ? "" : String.valueOf(st.toMap())) + "|" + world;
+    }
+
+    /** §F15 fix wave 2 (re-audit L1c): the CONTENT field maps the three-way merge
+     * diffs — the same content the serialized forms above compare, decomposed per
+     * field (registry envelope revision/writer excluded: envelope, not content).
+     * Values are the codecs' own snapshot objects (toMap/toRegistryMap copy), so
+     * a merged map rebuilds the record through the existing codec — no new
+     * persistence format. PilgrimState entries ride as "pilgrim.<key>" fields so
+     * a cure-state change and a blessing change on the same record diff apart. */
+    private static Map<String, Object> religionFields(Religion r) {
+        Map<String, Object> m = new LinkedHashMap<>(r.toRegistryMap());
+        m.remove("revision"); m.remove("writer");
+        return m;
+    }
+    private static Map<String, Object> playerFields(UUID pid, String faith, PilgrimState st, String world) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("faith", faith == null ? "" : faith);
+        m.put("pilgrim-world", world == null ? "" : world);
+        // A null PilgrimState and the registry record's materialized empty state
+        // are the SAME content (PlayerRegistryRecord.toMap writes an empty state
+        // for a null pilgrim) — diff them as such, or every pilgrim field would
+        // read as moved on both sides and phantom-conflict.
+        PilgrimState eff = st != null ? st : new PilgrimState(PilgrimState.playerKey(pid));
+        for (Map.Entry<String, Object> e : eff.toMap().entrySet()) m.put("pilgrim." + e.getKey(), e.getValue());
+        return m;
+    }
+    private static Map<String, Object> playerFields(PlayerRegistryRecord pr) {
+        return playerFields(pr.player(), pr.faith(), pr.pilgrim(), pr.pilgrimWorld());
+    }
+
+    public boolean registryDegraded() { return registryDegraded; }
+
+    /** §F15 §10 (fix wave, audit L2): the availability read at WRITE time. Active mode
+     * probes the mount (root + merge report still there); a mount lost mid-run degrades
+     * the manager NOW, not at next boot. Degraded-with-expectation probes for the
+     * mount's return and resumes only after the §7.5 verify passes. */
+    private boolean registryWritable() {
+        if (!registryExpected) return false;
+        if (registryStore == null || registryRoot == null) return false;
+        boolean up = registryRoot.isDirectory() && new java.io.File(registryRoot, "merge-report.txt").exists();
+        if (registryActive) {
+            if (!up) {
+                registryActive = false; registryDegraded = true;
+                plugin.getLogger().warning("REGISTRY DEGRADED (mount lost mid-run): shared registry at " + registryRoot + " is no longer reachable — shared-state mutations are REFUSED from this moment; local citizen/temple function continues (§F15 §10).");
+                data.addEvent(System.currentTimeMillis() + "|REGISTRY_DEGRADED mount lost mid-run at " + registryRoot);
+                return false;
+            }
+            return true;
+        }
+        if (registryDegraded && up) {
+            registryActive = true; registryDegraded = false;
+            overlayRegistryPicture();
+            String v = registryVerify();
+            if (v.startsWith("OK")) {
+                plugin.getLogger().info("REGISTRY RE-VERIFIED: mount returned at " + registryRoot + " — registry mode resumed (§F15 §10).");
+                data.addEvent(System.currentTimeMillis() + "|REGISTRY_REVERIFIED mount returned; registry mode resumed");
+                return true;
+            }
+            registryActive = false; registryDegraded = true;
+            plugin.getLogger().warning("REGISTRY STILL DEGRADED: mount returned but verify failed (" + v + ") — shared-state mutations remain refused.");
+            return false;
+        }
+        return false;
+    }
+
+    /** The degraded refusal every shared-state mutation path consults FIRST (audit L2).
+     * Null when the mutation may proceed: registry active, or plain local-only mode
+     * (registry not configured — 1.2.12 behaviour, nothing is shared so nothing refuses). */
+    private String sharedRefusal() {
+        if (!registryExpected) return null;
+        if (registryWritable()) return null;
+        return "FAILED: REGISTRY UNAVAILABLE — the shared faith registry is not reachable from this server, so this shared-state change is REFUSED rather than judged on stale data (§F15 §10). Local citizen and temple facts are unaffected.";
+    }
+    /** §F15 §7.5 verify on demand: registry reachable + every local temple/citizen reference resolves. */
+    public String registryVerify() {
+        if (!registryActive) return "FAILED: registry not active (degraded/local-only)";
+        int bad=0; for (Temple t : data.temples.values()) if (religion(t.religionId())==null) bad++;
+        for (String f : data.citizenFaith.values()) if (!f.isEmpty() && religion(f)==null) bad++;
+        return bad==0 ? "OK: registry verified — all local temple + citizen faith references resolve." : "FAILED: " + bad + " unresolved reference(s)";
+    }
+    public String registryStatus() {
+        return "registry active=" + registryActive + " degraded=" + registryDegraded + " server=" + serverId
+            + " religions=" + (registryStore==null?0:registryStore.loadAllReligions().size())
+            + " ownerHeartbeatAgeMs=" + (registryStore==null?-1:registryStore.heartbeatAgeMillis("VANILLA".equals(serverId)?"HYBRID":"VANILLA", System.currentTimeMillis()))
+            + " steals=" + (registryStore==null?List.of():registryStore.stealLog());
+    }
+    public String registrySetOwner(String religionId, String owner) {
+        if (!registryActive) return "FAILED: registry not active";
+        if (!"VANILLA".equals(owner) && !"HYBRID".equals(owner)) return "FAILED: owner must be VANILLA or HYBRID";
+        RegistryStore.Status st = registryStore.mutateReligion(religionId, serverId, false, r -> { r.setOwnerServer(owner); return true; });
+        if (st==RegistryStore.Status.OK) { data.addEvent(System.currentTimeMillis()+"|REGISTRY_SET_OWNER faith="+religionId+" owner="+owner+" by="+serverId); refreshReligion(religionId); }
+        return st==RegistryStore.Status.OK ? "OK: owner of " + religionId + " is now " + owner : "FAILED: " + st;
+    }
+    private void refreshReligion(String id){
+        if(!registryActive||id==null)return;
+        RegistryStore.Loaded<Religion> l=registryStore.loadReligion(id);
+        if(l.status()==RegistryStore.Status.OK){ data.religions.put(id,l.value()); syncedReligions.put(id,registryReligionForm(l.value())); syncedReligionFields.put(id,religionFields(l.value())); }
+        // Fix wave (audit S1): CORRUPT reads ABSENT even against the boot cache — the
+        // quarantined record must not keep being served from the local picture. MISSING
+        // removes a record the baseline knew (it was quarantined/deleted upstream);
+        // a never-shared local record is left alone (named at boot as REGISTRY_LOCAL_ONLY).
+        else if(l.status()==RegistryStore.Status.CORRUPT){ data.religions.remove(id); syncedReligions.remove(id); syncedReligionFields.remove(id); }
+        else if(l.status()==RegistryStore.Status.MISSING && syncedReligions.containsKey(id)){ data.religions.remove(id); syncedReligions.remove(id); syncedReligionFields.remove(id); }
+    }
+
+    /** Load-fresh player read (fix wave, audit L1): the shared player record replaces
+     * the local picture on every standing read. CORRUPT reads ABSENT (fail-closed).
+     * JC-7: an ACTIVE pilgrimage whose record world is another server LAPSES here —
+     * the first read on this server judges the hop a §F13.3 displacement. */
+    private void refreshPlayer(UUID playerId){
+        if(!registryActive||playerId==null)return;
+        RegistryStore.Loaded<PlayerRegistryRecord> l=registryStore.loadPlayer(playerId);
+        if(l.status()==RegistryStore.Status.OK){
+            PlayerRegistryRecord pr=l.value();
+            PilgrimState st=pr.pilgrim();
+            if(st!=null&&st.active()&&RegistryMath.pilgrimageLapsesOnHop(pr.pilgrimWorld(),serverId,true)){
+                st.clearJourney();
+                data.addEvent(System.currentTimeMillis()+"|PILGRIMAGE_LAPSED pilgrim="+st.displayName()+" reason=server-hop (JC-7: the record crossed, the road did not)");
+                plugin.getLogger().info("PILGRIMAGE_LAPSED pilgrim="+st.displayName()+" reason=server-hop from="+pr.pilgrimWorld()+" (JC-7)");
+                pr.setPilgrimWorld("");
+                if(pr.faith()==null||pr.faith().isEmpty())data.playerFaith.remove(playerId); else data.playerFaith.put(playerId,pr.faith());
+                if(st!=null)data.pilgrims.put(st.key(),st);
+                playerOwners.put(playerId,pr.ownerServer());
+                save();
+                return;
+            }
+            if(pr.faith()==null||pr.faith().isEmpty())data.playerFaith.remove(playerId); else data.playerFaith.put(playerId,pr.faith());
+            if(st!=null)data.pilgrims.put(st.key(),st);
+            playerOwners.put(playerId,pr.ownerServer());
+            syncedPlayers.put(playerId,registryPlayerForm(pr.faith(),st,pr.pilgrimWorld()));
+            syncedPlayerFields.put(playerId,playerFields(pr));
+        } else if(l.status()==RegistryStore.Status.CORRUPT){
+            data.playerFaith.remove(playerId); data.pilgrims.remove(PilgrimState.playerKey(playerId)); syncedPlayers.remove(playerId); syncedPlayerFields.remove(playerId);
+        }
+    }
+    /** Publish this server's temple summary (§F15 §3.4) + heartbeat.
+     * Fix wave: the summary gains this world's PRIEST count per religion (the §F6
+     * fade judge needs priests from BOTH summaries, brief §6). */
+    public void publishRegistrySummary() {
+        if (!registryActive) return;
+        Map<String,int[]> by=new LinkedHashMap<>();
+        for (Temple t : data.temples.values()) { int[] a=by.computeIfAbsent(t.religionId(),k->new int[4]); a[0]++; if("CATHEDRAL".equals(t.tier()))a[1]++; if(t.holySite())a[2]=1; }
+        if (npcs.available()) for (NpcsHook.CitizenInfo c : npcs.citizens()) {
+            if (!c.alive() || !c.priest()) continue;
+            String f = data.citizenFaith.getOrDefault(c.id(), "");
+            if (!f.isEmpty()) by.computeIfAbsent(f,k->new int[4])[3]++;
+        }
+        registryStore.writeSummary(serverId, by); registryStore.heartbeat(serverId);
+        lastSummaryPublishMillis = System.currentTimeMillis();
+    }
+
+    /** §F15 §6/§9 cadence (fix wave, audit L3): called on the minute tick — the
+     * heartbeat publishes EVERY minute tick; the temple summary republishes on the
+     * registry.summary-refresh-minutes cadence (and immediately on temple change,
+     * via registerTemple). The config key is read fresh each tick and honoured. */
+    public void registryTick() {
+        if (!registryActive) return;
+        registryStore.heartbeat(serverId);
+        long cadenceMs = Math.max(0, cfg().getLong("registry.summary-refresh-minutes", 15)) * 60_000L;
+        if (System.currentTimeMillis() - lastSummaryPublishMillis >= cadenceMs) publishRegistrySummary();
+    }
+    /** §F15 §6: may this server run religion-level beats for r this cycle? Owner, or failover lease after 26h stale heartbeat. */
+    public boolean mayRunReligionBeat(Religion r, String cycle) {
+        if (!registryActive) return true;
+        String other="VANILLA".equals(serverId)?"HYBRID":"VANILLA";
+        long age=registryStore.heartbeatAgeMillis(r.ownerServer(), System.currentTimeMillis());
+        RegistryMath.BeatRunner b=RegistryMath.beatRunner(r.ownerServer(), serverId, age, cfg().getLong("registry.owner-failover-hours",26), registryStore.leaseHeld(r.id(), cycle));
+        if (b==RegistryMath.BeatRunner.OWNER) return true;
+        if (b==RegistryMath.BeatRunner.FAILOVER && registryStore.claimLease(r.id(), serverId, cycle)) {
+            plugin.getLogger().info("REGISTRY_BEAT_FAILOVER faith=" + r.id() + " owner=" + r.ownerServer() + " runner=" + serverId);
+            data.addEvent(System.currentTimeMillis()+"|REGISTRY_BEAT_FAILOVER faith="+r.id()+" owner="+r.ownerServer()+" runner="+serverId);
+            return true; }
+        return false;
+    }
+
 
     public void disable() { save(); }
 
     public void save() {
+        if (registryActive) syncSharedToRegistry();
         try { store.save(data); }
         catch (IOException e) { plugin.getLogger().warning("faith.yml save failed: " + e.getMessage()); }
+    }
+
+    /** §F15 fix wave (audit L1 — the write-coverage headline): EVERY shared-state change
+     * that reached the local store lands in the registry HERE, at the same persistence
+     * boundary, through revision-checked writes. Each record is compared against a
+     * FRESH load (never just the boot cache): equal = no write; different = write with
+     * the fresh revision, STALE retries once inside the store's mutate shape, and any
+     * final failure is logged REGISTRY_SYNC_FAILED with the baseline left stale so the
+     * next save retries. CORRUPT records are never overwritten. */
+    private void syncSharedToRegistry() {
+        if (!registryWritable()) return;
+        // lock steals surface in THIS server's Faith event log too (brief §2)
+        List<String> steals = registryStore.stealLog();
+        while (stealLinesDrained < steals.size()) { data.addEvent(System.currentTimeMillis() + "|" + steals.get(stealLinesDrained)); stealLinesDrained++; }
+        // ---- religions ----
+        for (Religion local : new ArrayList<>(data.religions.values())) {
+            String form = registryReligionForm(local);
+            if (form.equals(syncedReligions.get(local.id()))) continue;
+            RegistryStore.Loaded<Religion> cur = registryStore.loadReligion(local.id());
+            if (cur.status() == RegistryStore.Status.CORRUPT) { plugin.getLogger().warning("REGISTRY_SYNC_FAILED faith=" + local.id() + " reason=CORRUPT (quarantined record is never overwritten)"); continue; }
+            if (cur.status() == RegistryStore.Status.OK && form.equals(registryReligionForm(cur.value()))) { syncedReligions.put(local.id(), form); syncedReligionFields.put(local.id(), religionFields(cur.value())); local.setRegistryRevision(cur.value().registryRevision()); continue; }
+            // Fix wave 2 (re-audit L1c): the registry record exists AND this server
+            // holds a sync baseline for it — if the fresh form has ALSO moved since
+            // that baseline, both servers dirtied the same record between syncs and
+            // the whole-record write below would silently erase the other server's
+            // change. The three-way conflict branch owns that case.
+            if (cur.status() == RegistryStore.Status.OK && syncedReligionFields.containsKey(local.id())) { syncReligionMerged(local, cur); continue; }
+            Religion copy = Religion.fromRegistryMap(local.toRegistryMap());
+            if (cur.status() == RegistryStore.Status.OK) copy.setRegistryRevision(cur.value().registryRevision());
+            else { copy.setRegistryRevision(0); if (copy.ownerServer() == null || copy.ownerServer().isEmpty()) copy.setOwnerServer(serverId); }
+            RegistryStore.Status s = registryStore.writeReligion(copy, copy.registryRevision(), serverId, false);
+            if (s == RegistryStore.Status.STALE) { // reload + retry ONCE (spine rule 3)
+                RegistryStore.Loaded<Religion> re = registryStore.loadReligion(local.id());
+                if (re.status() == RegistryStore.Status.OK) {
+                    Religion retry = Religion.fromRegistryMap(local.toRegistryMap());
+                    retry.setRegistryRevision(re.value().registryRevision());
+                    s = registryStore.writeReligion(retry, re.value().registryRevision(), serverId, false);
+                    if (s == RegistryStore.Status.OK) copy = retry;
+                }
+            }
+            if (s == RegistryStore.Status.OK) { syncedReligions.put(local.id(), form); syncedReligionFields.put(local.id(), religionFields(copy)); local.setRegistryRevision(copy.registryRevision()); }
+            else plugin.getLogger().warning("REGISTRY_SYNC_FAILED faith=" + local.id() + " status=" + s + " — local change kept locally; the next save retries.");
+        }
+        // ---- players ----
+        Set<UUID> pids = new HashSet<>(data.playerFaith.keySet());
+        for (PilgrimState st : data.pilgrims.values()) if (!st.citizen() && st.personId() != null) pids.add(st.personId());
+        for (UUID pid : pids) {
+            PilgrimState st = data.pilgrims.get(PilgrimState.playerKey(pid));
+            String faith = data.playerFaith.getOrDefault(pid, "");
+            // pilgrim-world: the world an ACTIVE journey was declared in rides the record (JC-7);
+            // a journey first seen active in this sync was declared HERE.
+            String world = "";
+            RegistryStore.Loaded<PlayerRegistryRecord> cur = registryStore.loadPlayer(pid);
+            if (cur.status() == RegistryStore.Status.CORRUPT) { plugin.getLogger().warning("REGISTRY_SYNC_FAILED player=" + pid + " reason=CORRUPT (quarantined record is never overwritten)"); continue; }
+            if (cur.status() == RegistryStore.Status.OK) world = cur.value().pilgrimWorld();
+            if (st != null && st.active() && (world == null || world.isEmpty())) world = serverId;
+            if (st == null || !st.active()) world = "";
+            String form = registryPlayerForm(faith, st, world);
+            if (form.equals(syncedPlayers.get(pid))) continue;
+            if (cur.status() == RegistryStore.Status.OK && form.equals(registryPlayerForm(cur.value().faith(), cur.value().pilgrim(), cur.value().pilgrimWorld()))) { syncedPlayers.put(pid, form); syncedPlayerFields.put(pid, playerFields(cur.value())); continue; }
+            // Fix wave 2 (re-audit L1c): same three-way conflict branch as the
+            // religion leg — a baselined record the registry has also moved is
+            // merged field by field, never overwritten whole.
+            if (cur.status() == RegistryStore.Status.OK && syncedPlayerFields.containsKey(pid)) { syncPlayerMerged(pid, faith, st, world, cur); continue; }
+            PlayerRegistryRecord rec = new PlayerRegistryRecord(pid);
+            rec.setFaith(faith); rec.setPilgrim(st); rec.setPilgrimWorld(world);
+            rec.setRevision(cur.status() == RegistryStore.Status.OK ? cur.value().revision() : 0);
+            rec.setOwnerServer(serverId); // §3.2: ownership rides the rite write that changed the record
+            RegistryStore.Status s = registryStore.writePlayer(rec, serverId);
+            if (s == RegistryStore.Status.STALE) {
+                RegistryStore.Loaded<PlayerRegistryRecord> re = registryStore.loadPlayer(pid);
+                if (re.status() == RegistryStore.Status.OK) { rec.setRevision(re.value().revision()); s = registryStore.writePlayer(rec, serverId); }
+            }
+            if (s == RegistryStore.Status.OK) { syncedPlayers.put(pid, form); syncedPlayerFields.put(pid, playerFields(pid, faith, st, world)); playerOwners.put(pid, serverId); }
+            else plugin.getLogger().warning("REGISTRY_SYNC_FAILED player=" + pid + " status=" + s + " — local change kept locally; the next save retries.");
+        }
+        // ---- holy sites (§3.4: the one temple act with a registry write) ----
+        Map<UUID, String> nowSites = new HashMap<>();
+        for (Temple t : data.temples.values()) if (t.holySite()) nowSites.put(t.id(), t.religionId());
+        for (Map.Entry<UUID, String> e : nowSites.entrySet()) {
+            if (e.getValue().equals(syncedHolySites.get(e.getKey()))) continue;
+            Temple t = data.temples.get(e.getKey());
+            String kind = t != null && "CATHEDRAL".equals(t.tier()) ? "CATHEDRAL" : "FOUNDING";
+            HolySiteRef ref = new HolySiteRef(serverId, e.getKey().toString(), kind);
+            RegistryStore.Status s = registryStore.mutateReligion(e.getValue(), serverId, false, r -> {
+                if (r.holySites().stream().anyMatch(x -> x.templeId().equals(ref.templeId()) && x.server().equals(ref.server()))) return false;
+                r.holySites().add(ref); return true; });
+            if (s == RegistryStore.Status.OK) { syncedHolySites.put(e.getKey(), e.getValue()); refreshReligion(e.getValue()); }
+            else plugin.getLogger().warning("REGISTRY_SYNC_FAILED holy-site temple=" + e.getKey() + " faith=" + e.getValue() + " status=" + s);
+        }
+        for (Map.Entry<UUID, String> e : new ArrayList<>(syncedHolySites.entrySet())) {
+            if (e.getValue().equals(nowSites.get(e.getKey()))) continue;
+            String templeId = e.getKey().toString(), oldFaith = e.getValue();
+            RegistryStore.Status s = registryStore.mutateReligion(oldFaith, serverId, false, r -> r.holySites().removeIf(x -> x.templeId().equals(templeId) && x.server().equals(serverId)));
+            if (s == RegistryStore.Status.OK) { syncedHolySites.remove(e.getKey()); refreshReligion(oldFaith); }
+            else plugin.getLogger().warning("REGISTRY_SYNC_FAILED holy-site-remove temple=" + e.getKey() + " faith=" + oldFaith + " status=" + s);
+        }
+    }
+
+    /** §F15 fix wave 2 (re-audit L1c): a displaced local change is NEVER silently
+     * dropped. Every both-sides-changed field is named — record id, field, both
+     * values, and their provenance (this server vs the fresh record's writer) —
+     * in the console log AND the local Faith event log, where an operator can
+     * see it and re-apply the change. The registry version stands for the field. */
+    private void logSyncConflicts(String recordId, List<ThreeWayMerge.Conflict> conflicts, String freshWriter) {
+        for (ThreeWayMerge.Conflict c : conflicts) {
+            String line = "REGISTRY_SYNC_CONFLICT record=" + recordId + " field=" + c.field()
+                + " local='" + c.localValue() + "' (server " + serverId + ")"
+                + " registry='" + c.freshValue() + "' (server " + (freshWriter == null || freshWriter.isEmpty() ? "?" : freshWriter) + ")"
+                + " — the registry version stands; the displaced local change was NOT applied (re-apply it if still wanted)";
+            plugin.getLogger().warning(line);
+            data.addEvent(System.currentTimeMillis() + "|" + line);
+        }
+    }
+
+    /** §F15 fix wave 2 (re-audit L1c) — religion leg of the three-way conflict
+     * branch. baseline = last-synced content, fresh = the registry's current
+     * record, local = this server's dirty copy. Local-only field changes are
+     * merged onto the fresh record and written revision-checked (STALE reloads
+     * and re-merges ONCE, spine rule 3); registry-only changes are taken from
+     * fresh; both-sides changes conflict per {@link ThreeWayMerge}. Either way
+     * the record baselines to the MERGED result and the local picture is
+     * replaced by it, so the next save starts from the merge — no wedge, no
+     * repeat conflict. A final write failure logs REGISTRY_SYNC_FAILED and
+     * leaves the baseline stale for the next save, exactly like the plain path. */
+    private void syncReligionMerged(Religion local, RegistryStore.Loaded<Religion> cur) {
+        Map<String, Object> baseline = syncedReligionFields.get(local.id());
+        Map<String, Object> localFields = religionFields(local);
+        RegistryStore.Loaded<Religion> fresh = cur;
+        for (int attempt = 0; ; attempt++) {
+            Religion freshRel = fresh.value();
+            ThreeWayMerge.Result res = ThreeWayMerge.merge(baseline, religionFields(freshRel), localFields);
+            Map<String, Object> full = new LinkedHashMap<>(res.merged());
+            full.put("revision", freshRel.registryRevision());
+            full.put("writer", freshRel.registryWriter());
+            Religion merged = Religion.fromRegistryMap(full);
+            if (!res.differsFromFresh()) {
+                // local contributed nothing the registry does not already carry
+                // (every local change was identical to fresh, or conflicted with it)
+                logSyncConflicts(local.id(), res.conflicts(), freshRel.registryWriter());
+                data.religions.put(local.id(), merged);
+                syncedReligions.put(local.id(), registryReligionForm(merged));
+                syncedReligionFields.put(local.id(), new LinkedHashMap<>(res.merged()));
+                return;
+            }
+            RegistryStore.Status s = registryStore.writeReligion(merged, freshRel.registryRevision(), serverId, false);
+            if (s == RegistryStore.Status.OK) {
+                logSyncConflicts(local.id(), res.conflicts(), freshRel.registryWriter());
+                data.religions.put(local.id(), merged);
+                syncedReligions.put(local.id(), registryReligionForm(merged));
+                syncedReligionFields.put(local.id(), new LinkedHashMap<>(res.merged()));
+                return;
+            }
+            if (s == RegistryStore.Status.STALE && attempt == 0) {
+                RegistryStore.Loaded<Religion> re = registryStore.loadReligion(local.id());
+                if (re.status() == RegistryStore.Status.OK) { fresh = re; continue; }
+            }
+            plugin.getLogger().warning("REGISTRY_SYNC_FAILED faith=" + local.id() + " status=" + s + " — local change kept locally; the next save retries.");
+            return;
+        }
+    }
+
+    /** §F15 fix wave 2 (re-audit L1c) — player leg of the three-way conflict
+     * branch: same rules as {@link #syncReligionMerged}, over the player
+     * record's fields (declared faith, pilgrim-world, and each PilgrimState
+     * field as "pilgrim.<key>"). Ownership rides the write as before (§3.2);
+     * a no-write merge keeps the fresh record's owner. */
+    private void syncPlayerMerged(UUID pid, String faith, PilgrimState st, String world, RegistryStore.Loaded<PlayerRegistryRecord> cur) {
+        Map<String, Object> baseline = syncedPlayerFields.get(pid);
+        Map<String, Object> localFields = playerFields(pid, faith, st, world);
+        RegistryStore.Loaded<PlayerRegistryRecord> fresh = cur;
+        for (int attempt = 0; ; attempt++) {
+            PlayerRegistryRecord freshRec = fresh.value();
+            ThreeWayMerge.Result res = ThreeWayMerge.merge(baseline, playerFields(freshRec), localFields);
+            String mFaith = String.valueOf(res.merged().getOrDefault("faith", ""));
+            String mWorld = String.valueOf(res.merged().getOrDefault("pilgrim-world", ""));
+            Map<String, Object> pilgrimMap = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : res.merged().entrySet())
+                if (e.getKey().startsWith("pilgrim.")) pilgrimMap.put(e.getKey().substring("pilgrim.".length()), e.getValue());
+            PilgrimState mSt = pilgrimMap.isEmpty() ? null : PilgrimState.fromMap(pilgrimMap);
+            String mForm = registryPlayerForm(mFaith, mSt, mWorld);
+            if (!res.differsFromFresh()) {
+                logSyncConflicts(String.valueOf(pid), res.conflicts(), freshRec.writer());
+                installMergedPlayer(pid, mFaith, mSt, freshRec.ownerServer());
+                syncedPlayers.put(pid, mForm);
+                syncedPlayerFields.put(pid, new LinkedHashMap<>(res.merged()));
+                return;
+            }
+            PlayerRegistryRecord rec = new PlayerRegistryRecord(pid);
+            rec.setFaith(mFaith); rec.setPilgrim(mSt); rec.setPilgrimWorld(mWorld);
+            rec.setRevision(freshRec.revision());
+            rec.setOwnerServer(serverId); // §3.2: ownership rides the rite write that changed the record
+            RegistryStore.Status s = registryStore.writePlayer(rec, serverId);
+            if (s == RegistryStore.Status.OK) {
+                logSyncConflicts(String.valueOf(pid), res.conflicts(), freshRec.writer());
+                installMergedPlayer(pid, mFaith, mSt, serverId);
+                syncedPlayers.put(pid, mForm);
+                syncedPlayerFields.put(pid, new LinkedHashMap<>(res.merged()));
+                return;
+            }
+            if (s == RegistryStore.Status.STALE && attempt == 0) {
+                RegistryStore.Loaded<PlayerRegistryRecord> re = registryStore.loadPlayer(pid);
+                if (re.status() == RegistryStore.Status.OK) { fresh = re; continue; }
+            }
+            plugin.getLogger().warning("REGISTRY_SYNC_FAILED player=" + pid + " status=" + s + " — local change kept locally; the next save retries.");
+            return;
+        }
+    }
+
+    /** Install a merged player result as this server's local picture (the sync
+     * baselines to the merged result, so the local picture must BE the merge). */
+    private void installMergedPlayer(UUID pid, String mFaith, PilgrimState mSt, String owner) {
+        if (mFaith == null || mFaith.isEmpty()) data.playerFaith.remove(pid); else data.playerFaith.put(pid, mFaith);
+        if (mSt != null) data.pilgrims.put(mSt.key(), mSt); else data.pilgrims.remove(PilgrimState.playerKey(pid));
+        playerOwners.put(pid, owner == null ? "" : owner);
     }
 
     public FaithData data() { return data; }
@@ -172,7 +668,7 @@ public final class FaithManager {
         return r == null ? "" : r.name();
     }
 
-    public Religion religion(String id) { return id == null ? null : data.religions.get(id); }
+    public Religion religion(String id) { if (id == null) return null; refreshReligion(id); return data.religions.get(id); }
     public List<Religion> religions() { return new ArrayList<>(data.religions.values()); }
 
     /**
@@ -182,7 +678,11 @@ public final class FaithManager {
      * state (a heresy's state included, beside its parentage)
      * print identically on both legs.
      */
-    public List<String> directoryLines(Religion r) { return RecordFormat.directoryLines(r); }
+    public List<String> directoryLines(Religion r) {
+        List<String> out = new ArrayList<>(RecordFormat.directoryLines(r, r != null && vampireChurch(r)));
+        if (r != null) out.addAll(sharedHolySiteLines(r.id())); // JC-6: shared sites print world-marked in the directory
+        return out;
+    }
 
     public boolean isHolySiteHeldBy(String religionId, UUID factionId) {
         if (religionId == null || factionId == null) return false;
@@ -288,8 +788,12 @@ public final class FaithManager {
         }
     }
 
-    /** Admin surface (§F14.2): set a religion's founder stamp by ruling. Logs FOUNDER_STAMP_SET. */
+    /** Admin surface (§F14.2): set a religion's founder stamp by ruling. Logs FOUNDER_STAMP_SET.
+     * §F15 §3.1: in registry mode this is a TRANSACTIONAL any-server registry write —
+     * it lands through the save() sync, so the correction can never self-revert on the
+     * next refreshed read (fix wave, audit L1). */
     public String setFounderStamp(String religionId, boolean vampire) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         Religion r = religion(religionId);
         if (r == null) return "FAILED: unknown religion " + religionId;
         r.setFounderVampire(vampire);
@@ -309,6 +813,40 @@ public final class FaithManager {
         if (t == null || !factions.available() || !races.available()) return false;
         FactionsHook.FactionInfo fi = factions.byId(templeHolder(t));
         return fi != null && fi.leader() != null && races.isVampire(fi.leader());
+    }
+
+    /** The faction a STATE cult belongs to, parsed out of its id (CULT_OF_STATE:<factionId>); null for non-cults and unparseable ids. */
+    private UUID cultFactionId(Religion r) {
+        if (r == null || !r.isCult()) return null;
+        try { return UUID.fromString(r.id().substring("CULT_OF_STATE:".length())); }
+        catch (RuntimeException e) { return null; }
+    }
+
+    /**
+     * THE vampire-church read (§F14 as amended by §F16) — every gate
+     * that once read the founder stamp reads this instead. Ordinary
+     * faiths: the carried founder stamp, exactly as §F14 wrote it.
+     * A STATE cult: derived LIVE from its own faction's current
+     * leader (Tyler's law, 2026-12-03 — state cults update based on
+     * the leader): the cult record is raised by the state with a
+     * blank founder, so the §F14 ladder could only ever stamp it
+     * FALSE; under §F16 a vampire leader makes the cult a vampire
+     * church (its temples bestow, never cure; the blessing is
+     * removed; the ward speaks the Mantle), and the day leadership
+     * passes to a mortal the cult returns to the ordinary law —
+     * nothing is written, so nothing can go stale. When the live
+     * read cannot be made (a hook dark, the faction gone or
+     * leaderless) the cult falls back to its carried stamp.
+     */
+    public boolean vampireChurch(Religion r) {
+        if (r == null) return false;
+        Boolean leaderVampire = null;
+        UUID fid = cultFactionId(r);
+        if (fid != null && factions.available() && races.available()) {
+            FactionsHook.FactionInfo fi = factions.byId(fid);
+            if (fi != null && fi.leader() != null) leaderVampire = races.isVampire(fi.leader());
+        }
+        return VampireChurchMath.effectiveVampireChurch(r.isCult(), leaderVampire, r.founderStamped());
     }
 
     private String holderFactionLabel(Temple t) {
@@ -341,20 +879,20 @@ public final class FaithManager {
     public VampireChurchMath.RiteStanding cureStanding(Temple t) {
         Religion rel = t == null ? null : religion(t.religionId());
         CureMath.Posture posture = rel == null ? CureMath.Posture.STANDARD : CureMath.posture(rel.tenets());
-        return VampireChurchMath.cureAvailability(posture, rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+        return VampireChurchMath.cureAvailability(posture, rel != null && vampireChurch(rel), holderLeaderIsVampire(t));
     }
 
     /** THE blessing standing of a temple (§F14.4) — the second availability composition, on the same rails. */
     public VampireChurchMath.BlessingStanding blessingStanding(Temple t) {
         Religion rel = t == null ? null : religion(t.religionId());
         CureMath.Posture posture = rel == null ? CureMath.Posture.STANDARD : CureMath.posture(rel.tenets());
-        return VampireChurchMath.blessingAvailability(posture, rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+        return VampireChurchMath.blessingAvailability(posture, rel != null && vampireChurch(rel), holderLeaderIsVampire(t));
     }
 
     /** The form the ward takes at this temple (§F14.4): a pure function of the temple's standing at grant time. */
     public VampireChurchMath.WardForm wardFormAt(Temple t) {
         Religion rel = t == null ? null : religion(t.religionId());
-        return VampireChurchMath.wardForm(rel != null && rel.founderStamped(), holderLeaderIsVampire(t));
+        return VampireChurchMath.wardForm(rel != null && vampireChurch(rel), holderLeaderIsVampire(t));
     }
 
     /**
@@ -387,13 +925,13 @@ public final class FaithManager {
         return out;
     }
 
-    /** The urging readout (§F14.6): null unless the temple's faith is founder-stamped. */
+    /** The urging readout (§F14.6): null unless the temple's faith is a vampire church (§F14 stamp, or a §F16 vampire-led state cult). */
     public record UrgingReadout(int adherents, int drifting, int total) {}
 
     public UrgingReadout urgingReadout(Temple t) {
         if (t == null) return null;
         Religion rel = religion(t.religionId());
-        if (rel == null || !rel.founderStamped()) return null;
+        if (rel == null || !vampireChurch(rel)) return null;
         if (!npcs.available()) return new UrgingReadout(0, 0, 0);
         List<String> faiths = new ArrayList<>();
         List<String> drifts = new ArrayList<>();
@@ -493,15 +1031,17 @@ public final class FaithManager {
      */
     public String foundReligion(String name, List<String> tenets, boolean proselytizing,
                                 String founderType, String founderId, UUID factionId, boolean usePrivilege) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         if (name == null || name.isBlank()) return "FAILED: name required";
         List<String> up = new ArrayList<>();
         if (tenets != null) for (String t : tenets) up.add(t.toUpperCase());
         if (!Tenets.validPair(up, false)) return "FAILED: choose exactly 2 distinct tenets from the list";
-        String id = slugify(name);
-        int n = 2;
-        while (data.religions.containsKey(id)) id = slugify(name) + "_" + (n++);
+        String id = RegistryMath.foundingId(slugify(name),
+                cand -> data.religions.containsKey(cand) || (registryActive && registryStore.loadReligion(cand).status() == RegistryStore.Status.OK),
+                random); // JC-5: suffix ONLY on collision
         Religion r = new Religion(id, name.trim(), founderType, founderId, up, proselytizing, System.currentTimeMillis());
         stampAtFounding(r, founderType, founderId);
+        if (registryActive) r.setOwnerServer(serverId); // §3.1: the founding server owns the record
         data.religions.put(id, r);
         data.addEvent(System.currentTimeMillis() + "|RELIGION_FOUNDED " + name + " (" + id + ") by " + founderType);
         if (factionId != null) {
@@ -527,6 +1067,7 @@ public final class FaithManager {
      * gate: any member of any government could impose a cult.
      */
     public String foundStateCult(UUID factionId, String factionName, UUID actor) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
         String gov = fi == null ? "" : fi.governmentId();
         boolean leader = fi != null && fi.leader() != null && fi.leader().equals(actor);
@@ -540,6 +1081,7 @@ public final class FaithManager {
         if (!data.religions.containsKey(id)) {
             Religion r = new Religion(id, "Cult of " + (factionName == null ? "the State" : factionName),
                     "NPC", "", Tenets.CULT_TENETS, false, System.currentTimeMillis());
+            if (registryActive) r.setOwnerServer(serverId);
             data.religions.put(id, r);
         }
         return switchStateFaith(factionId, id, actor, "CULT");
@@ -568,11 +1110,11 @@ public final class FaithManager {
         // faiths; the text leg could adopt both. The cult itself is
         // raised only via foundStateCult (authority CULT); FORCED
         // settlement switches keep their imposed semantics.
-        if (!target.isEmpty() && !data.religions.containsKey(target))
+        if (!target.isEmpty() && religion(target) == null)
             return "FAILED: unknown religion " + target;
         boolean cultRaise = "CULT".equalsIgnoreCase(authority);
         if (!target.isEmpty() && !"FORCED".equalsIgnoreCase(authority) && !cultRaise) {
-            Religion rel = data.religions.get(target);
+            Religion rel = religion(target);
             if (rel != null && !ParityRules.choosable(rel.isCult(), rel.active()))
                 return rel.isCult()
                         ? "FAILED: a Cult of the State cannot be adopted — it is raised by a Fascist leader, never chosen (§F10)."
@@ -869,7 +1411,7 @@ public final class FaithManager {
      */
     public Temple registerTemple(String religionId, UUID factionId, String locRef, String tier) {
         if (!ParityRules.validTempleTier(tier)) return null;
-        if (religionId == null || !data.religions.containsKey(religionId)) return null;
+        if (religionId == null || religion(religionId) == null) return null;
         Temple t = new Temple(UUID.randomUUID(), religionId, factionId, locRef, tier.toUpperCase());
         boolean firstTempleTier = "TEMPLE".equals(t.tier())
                 && data.templesOfFaith(religionId).stream().noneMatch(x -> "TEMPLE".equals(x.tier()));
@@ -878,6 +1420,7 @@ public final class FaithManager {
         data.addEvent(System.currentTimeMillis() + "|TEMPLE_REGISTERED " + t.tier() + " of " + religionId
                 + " at " + locRef + (t.holySite() ? " (HOLY SITE)" : ""));
         save();
+        publishRegistrySummary(); // §3.4: summaries republish on any temple change, not only on cadence
         return t;
     }
 
@@ -1037,6 +1580,7 @@ public final class FaithManager {
      */
     public String performCure(Player officiant, Player patient) {
         if (officiant == null || patient == null) return "FAILED: an officiant and a patient are required.";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         if (!races.available()) return "FAILED: the cure rite is unavailable — ArgutusRaces is not present.";
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Temple temple = nearestTemple(patient.getLocation(), radius);
@@ -1332,9 +1876,12 @@ public final class FaithManager {
 
     // ------------------------------------------------------------ affiliation (§F6)
 
-    /** A player's declared faith (§F6: voluntary, self-declared), "" when none. */
+    /** A player's declared faith (§F6: voluntary, self-declared), "" when none.
+     * Fix wave: in registry mode this is a load-fresh shared read (§3.2). */
     public String playerFaithOf(UUID playerId) {
-        return playerId == null ? "" : data.playerFaith.getOrDefault(playerId, "");
+        if (playerId == null) return "";
+        refreshPlayer(playerId);
+        return data.playerFaith.getOrDefault(playerId, "");
     }
 
     /**
@@ -1345,15 +1892,16 @@ public final class FaithManager {
      */
     public String setPlayerFaith(Player p, String religionId) {
         if (p == null) return "FAILED: no player";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         String target = religionId == null ? "" : religionId;
-        if (!target.isEmpty() && !data.religions.containsKey(target)) return "FAILED: unknown religion " + target;
+        if (!target.isEmpty() && religion(target) == null) return "FAILED: unknown religion " + target;
         // PARITY (1.2.3, audit V-12): a declared faith must be
         // CHOOSABLE (ParityRules) — the GUI Declare page has always
         // hidden cults and inactive faiths; the text leg could
         // declare either. A cult is a state imposition, not a §F6
         // affiliation; an inactive faith is closed.
         if (!target.isEmpty()) {
-            Religion rel = data.religions.get(target);
+            Religion rel = religion(target);
             if (rel != null && !ParityRules.choosable(rel.isCult(), rel.active()))
                 return rel.isCult()
                         ? "FAILED: a Cult of the State is a state imposition, not a declared faith (§F6)."
@@ -1407,13 +1955,46 @@ public final class FaithManager {
                 pgDouble("similarity-tenet-overlap", 0.75));
     }
 
-    /** Valid destinations for a faith (§F13.2): holy sites + relic temples of that faith. */
+    /** Valid destinations for a faith (§F13.2): holy sites + relic temples of that faith.
+     * Fix wave (audit S4 / JC-6): in registry mode the destination set is built from the
+     * SHARED holy-site list filtered to THIS server's sites (RegistryMath.destinationsFor
+     * over the shared record — the other world's sites are never declare targets here),
+     * unioned with this world's relic temples of the faith as before. Local-only mode
+     * keeps the exact 1.2.12 local-temple scan. */
     public List<Temple> destinationsFor(String faithId) {
         List<Temple> out = new ArrayList<>();
         if (faithId == null || faithId.isEmpty()) return out;
+        if (registryActive) {
+            Religion rel = religion(faithId);
+            if (rel != null) {
+                Set<UUID> seen = new HashSet<>();
+                for (HolySiteRef ref : RegistryMath.destinationsFor(rel.holySites(), serverId)) {
+                    try {
+                        Temple t = data.temples.get(UUID.fromString(ref.templeId()));
+                        if (t != null && t.religionId().equals(faithId) && seen.add(t.id())) out.add(t);
+                    } catch (IllegalArgumentException ignored) { /* a malformed ref names no local temple */ }
+                }
+                for (Temple t : data.temples.values())
+                    if (t.religionId().equals(faithId) && hasRelic(t) && seen.add(t.id())) out.add(t);
+                return out;
+            }
+        }
         for (Temple t : data.temples.values())
             if (PilgrimageMath.destinationEligible(t.religionId(), faithId, t.tier(), t.holySite(), hasRelic(t)))
                 out.add(t);
+        return out;
+    }
+
+    /** JC-6 display leg (fix wave): the faith's shared holy sites, world-marked — the
+     * full list reads identically on both servers; the other world's sites are shown
+     * as that world's, never offered as declare targets from here. */
+    public List<String> sharedHolySiteLines(String religionId) {
+        List<String> out = new ArrayList<>();
+        if (!registryActive || religionId == null) return out;
+        Religion rel = religion(religionId);
+        if (rel == null) return out;
+        for (HolySiteRef ref : rel.holySites())
+            out.add("Holy site (" + ref.kind() + ") — world: " + ref.server() + (ref.server().equals(serverId) ? " (this world)" : " (another world — display only, not a declare target from here)"));
         return out;
     }
 
@@ -1429,7 +2010,20 @@ public final class FaithManager {
         return null;
     }
 
-    public PilgrimState pilgrimState(String key) { return data.pilgrim(key); }
+    /** Fix wave: PLAYER pilgrim records are load-fresh shared reads in registry mode
+     * (this is also where the JC-7 hop-lapse judges); citizen records stay local (JC-1). */
+    public PilgrimState pilgrimState(String key) {
+        if (key != null && key.startsWith("P:")) {
+            PilgrimState probe = data.pilgrim(key);
+            UUID pid = probe != null ? probe.personId() : parsePlayerKey(key);
+            if (pid != null) refreshPlayer(pid);
+        }
+        return data.pilgrim(key);
+    }
+
+    private static UUID parsePlayerKey(String key) {
+        try { return UUID.fromString(key.substring(2)); } catch (RuntimeException e) { return null; }
+    }
 
     /**
      * The pilgrim record field set (1.2.6, full audit FA-03): ONE
@@ -1478,6 +2072,7 @@ public final class FaithManager {
      */
     public String declarePilgrimage(Player p, Temple dest, Temple dest2) {
         if (p == null || dest == null) return "FAILED: a pilgrim and a destination are required.";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         String faith = playerFaithOf(p.getUniqueId());
         if (faith.isEmpty()) return "FAILED: you have declared no faith (§F6) — the faithless cannot pilgrimage. Declare one with /faith join <id>.";
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(p.getUniqueId()));
@@ -1533,6 +2128,7 @@ public final class FaithManager {
 
     /** Abandon: free and unpunished (§F13.1). Also the admin/RCON lapse override (§F13.11). */
     public String abandonPilgrimage(String key, String reason) {
+        if (key != null && key.startsWith("P:")) { String refusal = sharedRefusal(); if (refusal != null) return refusal; }
         PilgrimState st = data.pilgrim(key);
         if (st == null || !st.active()) return "FAILED: no active pilgrimage.";
         st.clearJourney();
@@ -1543,6 +2139,7 @@ public final class FaithManager {
 
     /** Honest-travel void (R50) / death lapse (§F13.3): no cooldown either way. */
     public void lapsePilgrimage(String key, String reason) {
+        if (key != null && key.startsWith("P:") && sharedRefusal() != null) { plugin.getLogger().warning("PILGRIMAGE LAPSE REFUSED key=" + key + " — shared registry unavailable (degraded mode, §F15 §10)."); return; }
         PilgrimState st = data.pilgrim(key);
         if (st == null || !st.active()) return;
         st.clearJourney();
@@ -1557,6 +2154,7 @@ public final class FaithManager {
      * and lapses the pilgrimage with NO cooldown).
      */
     public String performRite(Player p, double offering) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         PilgrimState st = data.pilgrim(PilgrimState.playerKey(p.getUniqueId()));
         if (st == null || !"ACTIVE".equals(st.status())) return "FAILED: you walk no pilgrimage awaiting a rite.";
         Temple dest = data.temples.get(st.currentDest());
@@ -1613,6 +2211,7 @@ public final class FaithManager {
 
     /** The kneel-at-home close-out (R48): at any temple of the pilgrim's faith after the rite. */
     public String closePilgrimage(Player p) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         PilgrimState st = data.pilgrim(PilgrimState.playerKey(p.getUniqueId()));
         if (st == null || !"RITE_DONE".equals(st.status()))
             return "FAILED: no completed rite awaits a close-out — finish the road first (§F13.5).";
@@ -1943,7 +2542,7 @@ public final class FaithManager {
     }
 
     public String cureStateOf(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st == null ? "NONE" : st.cureState();
     }
 
@@ -1996,13 +2595,13 @@ public final class FaithManager {
     // ------------------------------------------------------------ pilgrim protection (§F13.8)
 
     public boolean isActivePilgrim(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st != null && st.active();
     }
 
     /** Protection class for the ledger: PROTECTED / COMBATANT / ORDINARY (PilgrimageMath). */
     public String protectionOf(UUID playerId, boolean escort) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return PilgrimageMath.protection(st != null && st.active(),
                 st != null && st.protectionVoided(), escort).name();
     }
@@ -2049,6 +2648,7 @@ public final class FaithManager {
      */
     public String performBlessing(Player officiant, Player recipient) {
         if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Temple temple = nearestTemple(recipient.getLocation(), radius);
         if (temple == null) return "FAILED: no temple is near " + recipient.getName() + " — the blessing is given at a temple.";
@@ -2132,7 +2732,7 @@ public final class FaithManager {
 
     /** THE transmission-check seam (Races SPEC Door 3): true while a player's blessing holds. */
     public boolean blessingActive(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st != null && PilgrimageMath.blessingActive(st.blessingUntil(), System.currentTimeMillis());
     }
 
@@ -2142,7 +2742,7 @@ public final class FaithManager {
     }
 
     public long blessingUntil(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st == null ? 0 : st.blessingUntil();
     }
 
@@ -2236,6 +2836,7 @@ public final class FaithManager {
      * is charged until acceptance.
      */
     public String offerBestowal(Player officiant, Player recipient) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
         if (!races.available() || !races.bestowalSupported())
             return "FAILED: bestowal is unavailable — ArgutusRaces does not expose the bestowal seam (the cure gates and every other rite are unaffected).";
@@ -2247,8 +2848,8 @@ public final class FaithManager {
         if (offRefusal != null) return offRefusal;
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
-        if (!rel.founderStamped())
-            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.";
+        if (!vampireChurch(rel))
+            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire church.";
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
             return "FAILED: no priest of this faith is present — the officiant's faction must hold "
                     + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
@@ -2289,6 +2890,7 @@ public final class FaithManager {
      */
     public String acceptBestowal(Player recipient) {
         if (recipient == null) return "FAILED: no player.";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         PendingBestowal pb = pendingBestowalFor(recipient.getUniqueId());
         if (pb == null) return "FAILED: no bestowal offer stands for you (it may have lapsed — an expired offer charges nothing and records nothing).";
         pendingBestowals.remove(recipient.getUniqueId());
@@ -2376,8 +2978,8 @@ public final class FaithManager {
             return BestowQuote.refused("a bestowal is a TEMPLE rite (this is a " + temple.tier() + ").");
         Religion rel = religion(temple.religionId());
         if (rel == null) return BestowQuote.refused("this temple's faith is unknown.");
-        if (!rel.founderStamped())
-            return BestowQuote.refused(rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.");
+        if (!vampireChurch(rel))
+            return BestowQuote.refused(rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire church.");
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
             return BestowQuote.refused("no priest of this faith is present.");
         if (!races.isVampire(officiant.getUniqueId()))
@@ -2420,8 +3022,8 @@ public final class FaithManager {
             return "FAILED: a bestowal is a TEMPLE rite (this is a " + temple.tier() + ").";
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
-        if (!rel.founderStamped())
-            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire-founded faith.";
+        if (!vampireChurch(rel))
+            return "FAILED: " + rel.name() + " is not a vampire's church — bestowal is offered only at temples of a vampire church.";
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
             return "FAILED: no priest of this faith is present — the officiant's faction must hold "
                     + rel.name() + " as its state faith, or a priest citizen of the faith must attend.";
@@ -2458,7 +3060,7 @@ public final class FaithManager {
 
     /** True while a player's ward holds. */
     public boolean wardActive(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st != null && PilgrimageMath.wardActive(st.wardUntil(), System.currentTimeMillis());
     }
 
@@ -2469,7 +3071,7 @@ public final class FaithManager {
     }
 
     public long wardUntilMillis(UUID playerId) {
-        PilgrimState st = playerId == null ? null : data.pilgrim(PilgrimState.playerKey(playerId));
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
         return st == null ? 0 : st.wardUntil();
     }
 
@@ -2516,6 +3118,7 @@ public final class FaithManager {
      * vampire can be warded.
      */
     public String performWard(Player officiant, Player recipient) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
         if (officiant == null || recipient == null) return "FAILED: an officiant and a recipient are required.";
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Temple temple = nearestTemple(recipient.getLocation(), radius);
@@ -2644,7 +3247,7 @@ public final class FaithManager {
         for (Temple temple : data.temples.values()) {
             Religion rel = religion(temple.religionId());
             if (rel == null) continue;
-            VampireChurchMath.NpcMode mode = VampireChurchMath.npcMode(rel.founderStamped(), cureStanding(temple));
+            VampireChurchMath.NpcMode mode = VampireChurchMath.npcMode(vampireChurch(rel), cureStanding(temple));
             if (mode == VampireChurchMath.NpcMode.IDLE) continue;
             // Both NPC rites are TEMPLE rites (§F14.3 / §F14.7): the tier gate binds NPC hands
             // exactly as it binds the player bestowal paths — a SHRINE bestows nothing here.
@@ -2787,14 +3390,24 @@ public final class FaithManager {
     // ------------------------------------------------------------ heresy / schism
 
     public Religion spawnHeresy(String parentId, String founderType, String founderId) {
-        Religion parent = data.religions.get(parentId);
+        if (sharedRefusal() != null) { plugin.getLogger().warning("HERESY REFUSED parent=" + parentId + " — shared registry unavailable (degraded mode performs no shared-state mutations, §F15 §10)."); return null; }
+        Religion parent = religion(parentId); // fix wave (audit S3): the parent is judged load-fresh, not from the cache
         if (parent == null) return null;
         String epithet = EPITHETS.get(random.nextInt(EPITHETS.size()));
-        String id = parentId + "_heresy_" + (++data.heresySeq);
+        // Fix wave 2 (re-audit L1c, named collision): heresySeq is a PER-SERVER
+        // sequence, so two servers heresying the same parent in the same window
+        // would mint the SAME id for different children and one would overwrite
+        // the other in the registry. The candidate is made cross-server unique
+        // at mint time — checked against the local store AND the registry, with
+        // the JC-5 founding pattern (suffix ONLY on collision).
+        String id = RegistryMath.foundingId(parentId + "_heresy_" + (++data.heresySeq),
+                cand -> data.religions.containsKey(cand) || (registryActive && registryStore.loadReligion(cand).status() == RegistryStore.Status.OK),
+                random);
         Religion h = new Religion(id, parent.name() + " " + epithet, founderType, founderId,
                 parent.tenets(), parent.proselytizing(), System.currentTimeMillis());
         stampAtFounding(h, founderType, founderId);
         h.setParentId(parentId);
+        if (registryActive) h.setOwnerServer(serverId);
         data.religions.put(id, h);
         data.addEvent(System.currentTimeMillis() + "|HERESY " + h.name() + " (" + id + ") split from " + parentId);
         save();
@@ -2804,6 +3417,7 @@ public final class FaithManager {
     // ------------------------------------------------------------ daily processing
 
     private void minuteTick() {
+        registryTick();
         ZoneId tz = ZoneId.of(cfg().getString("timezone", "America/Detroit"));
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
@@ -2831,8 +3445,11 @@ public final class FaithManager {
     /** Daily 04:00 Detroit processing (house watermark pattern, same as ArgutusNpcs). */
     public void runDaily(String today) {
         plugin.getLogger().info("ArgutusFaith daily processing for " + today);
+        publishRegistrySummary();
         runMigration();
         long now = System.currentTimeMillis();
+        religionBeatDaily(today);
+        currentDailyCycle = today;
         cultCollapseCheck(now);
         censureAndSchismDaily(now);
         driftDaily(now);
@@ -2846,13 +3463,55 @@ public final class FaithManager {
         save();
     }
 
+    /** §F15 §6 SINGLE-RUNNER religion beat (fix wave, audit L3): the §F6 fade, judged
+     * from BOTH servers' temple summaries (temples + priests summed across worlds —
+     * a faith templeless here but cathedral'd there does NOT fade). Only the owner,
+     * or the failover leaseholder after a stale owner heartbeat, performs religion-
+     * level effects; a non-runner performs NONE. Runs only in registry mode — local-
+     * only mode is 1.2.12 bit-for-bit and never had a fade. The transition itself
+     * lands through the save() registry sync like every shared mutation. */
+    private void religionBeatDaily(String today) {
+        if (!registryActive) return;
+        String other = "VANILLA".equals(serverId) ? "HYBRID" : "VANILLA";
+        Map<String, int[]> mine = registryStore.readSummary(serverId), theirs = registryStore.readSummary(other);
+        long fadeDays = cfg().getLong("fade.historical-days", 30);
+        for (Religion r : registryStore.loadAllReligions()) {
+            if (!r.active()) continue;
+            if (!mayRunReligionBeat(r, today)) continue;
+            int templesBoth = sumSummary(mine, r.id(), 0) + sumSummary(theirs, r.id(), 0);
+            int priestsBoth = sumSummary(mine, r.id(), 3) + sumSummary(theirs, r.id(), 3);
+            Religion local = data.religions.get(r.id());
+            if (local == null) { local = r; data.religions.put(r.id(), r); }
+            if (RegistryMath.fadeDue(templesBoth, priestsBoth)) {
+                int days = r.templelessDays() + 1;
+                if (days >= fadeDays) {
+                    local.setState("HISTORICAL"); local.setTemplelessDays(0);
+                    data.addEvent(System.currentTimeMillis() + "|FADED faith=" + r.id() + " (no temples and no priests on either server for " + days + " days, §F6/§F15 beat runner=" + serverId + ")");
+                    plugin.getLogger().info("FADED faith=" + r.id() + " — no temples/priests on either server for " + days + " days (§F6).");
+                } else local.setTemplelessDays(days);
+            } else if (r.templelessDays() != 0) local.setTemplelessDays(0);
+        }
+    }
+
+    private static int sumSummary(Map<String, int[]> summary, String religionId, int idx) {
+        int[] a = summary.get(religionId); return a == null || a.length <= idx ? 0 : a[idx];
+    }
+
+    /** The daily cycle string of the pass in flight (the beat-lease key for gated
+     * religion-level effects inside the daily steps). */
+    private String currentDailyCycle = "";
+
     private void cultCollapseCheck(long now) {
         if (!factions.available()) return;
         for (FactionsHook.FactionInfo f : factions.allFactions()) {
             String state = stateFaithOf(f.id());
             if (state.startsWith("CULT_OF_STATE:") && !SwitchGate.isFascist(f.governmentId())) {
                 Religion cult = data.religions.get(state);
-                if (cult != null) cult.setState("HISTORICAL");
+                // Fix wave (audit L1/L3): the ACTIVE->HISTORICAL transition is a
+                // religion-level beat effect — in registry mode it runs only for the
+                // beat runner (owner or failover leaseholder); the settlement-side
+                // clearing below is local state and proceeds either way.
+                if (cult != null && (!registryActive || mayRunReligionBeat(cult, currentDailyCycle))) cult.setState("HISTORICAL");
                 FactionSettlement s = data.settlementOrCreate(f.id());
                 s.setPreviousFaith(state); s.setStateFaith(""); s.setLastSwitchAt(now);
                 s.addHistory(now + "|CULT_COLLAPSED (government no longer Fascist)");
@@ -2867,7 +3526,7 @@ public final class FaithManager {
         double schismChance = cfg().getDouble("hierarchy.fascist-schism-daily-chance", 0.02);
         for (FactionsHook.FactionInfo f : factions.allFactions()) {
             String state = stateFaithOf(f.id());
-            Religion r = data.religions.get(state);
+            Religion r = religion(state); // fix wave (audit S3): judged load-fresh, not from the cache
             if (r == null) continue;
             boolean atWar = factions.isAtWar(f.id());
             FactionSettlement s = data.settlementOrCreate(f.id());
@@ -2946,6 +3605,10 @@ public final class FaithManager {
                 inspirationByFactionAndFaith.computeIfAbsent(fid, k -> new HashMap<>())
                         .computeIfAbsent(ps.faith(), k -> new ArrayList<>()).add(ps.inspirationMult());
         }
+        // Fix wave (audit S3, brief §5): the urging trigger's stamp + ACTIVE state are
+        // loaded FRESH at the daily pass — one fresh read per target faith per pass,
+        // never the boot cache (FaithManager drift path, §F14 surface).
+        Map<String, Religion> urgingReads = new HashMap<>();
         for (NpcsHook.CitizenInfo c : citizens) {
             if (!c.alive() || c.ownerFactionId() == null) continue;
             UUID fid = c.ownerFactionId();
@@ -2960,18 +3623,20 @@ public final class FaithManager {
                 targetFaith = missionaryFaith;
             }
             if (targetFaith == null || targetFaith.equals(current)) { data.driftProgress.remove(c.id()); continue; }
-            // §F14.6 URGING: when the drift target faith is
-            // founder-stamped AND active, the temple rate is
+            // §F14.6 URGING: when the drift target faith is a
+            // vampire church AND active, the temple rate is
             // REPLACED by the urging rate before composing —
             // selected once per citizen-target, never summed per
             // temple. Religion-keyed only: the proselytizing flag
-            // is not consulted, a leadership flip does not stop it,
-            // and drift never reads blessing state (a blessed
-            // citizen drifts and converts on schedule; the RITE
-            // still refuses them).
-            Religion targetRel = temples.isEmpty() ? null : data.religions.get(targetFaith);
+            // is not consulted, and drift never reads blessing
+            // state (a blessed citizen drifts and converts on
+            // schedule; the RITE still refuses them). §F16: for a
+            // state cult the vampire-church read is itself
+            // leader-derived, so a leadership flip moves the
+            // cult's urging with the crown — that IS the law now.
+            Religion targetRel = temples.isEmpty() ? null : urgingReads.computeIfAbsent(targetFaith, this::religion);
             boolean urging = targetRel != null
-                    && VampireChurchMath.urgingApplies(targetRel.founderStamped(), targetRel.active());
+                    && VampireChurchMath.urgingApplies(vampireChurch(targetRel), targetRel.active());
             double step = temples.isEmpty()
                     ? FaithCoreMath.dailyDrift(0, false, missionaryRate)
                     : FaithCoreMath.dailyDrift(urging ? urgingRate : templeRate, priest, 0);

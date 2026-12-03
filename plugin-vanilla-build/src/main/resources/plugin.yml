@@ -1,5 +1,5 @@
 name: ArgutusFaith
-version: 1.2.12
+version: 1.2.14
 main: com.argutus.faith.ArgutusFaith
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -8,7 +8,7 @@ softdepend: [ArgutusFactions, ArgutusNpcs, Vault, ArgutusRaces, ArgutusArtifacts
 commands:
   faith:
     description: ArgutusFaith hub - religions, settlement, temples, holy sites
-    usage: /faith [help|list|info|temples|history|cbs|events|daily|adopt|none|found|cult|temple|cure|join|leave|bless|bestow|ward|founderstamp|pilgrimage]
+    usage: /faith [help|list|info|temples|history|cbs|events|daily|adopt|none|found|cult|temple|cure|join|leave|bless|bestow|ward|founderstamp|registry|pilgrimage]
     permission: argutusfaith.use
 permissions:
   argutusfaith.use:

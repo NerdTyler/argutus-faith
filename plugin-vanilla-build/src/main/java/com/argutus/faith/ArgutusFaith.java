@@ -132,6 +132,8 @@ public final class ArgutusFaith extends JavaPlugin {
     // ---------------------------------------------------------- public API
 
     public String stateFaithOf(UUID factionId) { return manager.stateFaithOf(factionId); }
+    /** §F15/JC-10 (ADDED 1.2.13): Justice's tenet read — registry-backed, loaded fresh. Absent in 1.2.12. */
+    public List<String> tenetsOf(String religionId) { return manager.tenetsOf(religionId); }
     public boolean marriageDoctrinePlural(String religionId) { return manager.marriageDoctrinePlural(religionId); }
     public String majorityFaithOf(UUID factionId) { return manager.majorityFaithOf(factionId); }
     public String religionName(String id) { return manager.religionName(id); }

@@ -948,7 +948,7 @@ public final class FaithHub implements Listener {
                     "§7The ward is spoken at a temple — the manager refuses elsewhere, on both legs."));
         } else {
             Religion rel = manager.religion(temple.religionId());
-            boolean stamped = rel != null && rel.founderStamped();
+            boolean stamped = rel != null && manager.vampireChurch(rel);
             i.setItem(4, item(Material.PAPER, "§eThis temple speaks the " + formName,
                     stamped ? "§7" + manager.religionName(temple.religionId()) + " is a vampire's church — where the blessing against the sickness is removed, the Mantle stands in its place"
                             : mantle ? "§7The faction holding this temple is vampire-led — its churches speak the Mantle while that leadership stands"
@@ -999,18 +999,18 @@ public final class FaithHub implements Listener {
         Temple temple = manager.nearestTempleTo(p.getLocation());
         if (temple == null) {
             i.setItem(49, item(Material.PAPER, "§7You stand at no temple",
-                    "§7Bestowal is offered only at a temple of a vampire-founded faith — stand at one."));
+                    "§7Bestowal is offered only at a temple of a vampire church — stand at one."));
         } else {
             Religion rel = manager.religion(temple.religionId());
-            if (rel != null && rel.founderStamped())
+            if (rel != null && manager.vampireChurch(rel))
                 i.setItem(49, item(Material.PAPER, "§5This temple BESTOWS — " + rel.name() + " is a vampire's church",
                         "§7Offering: " + money(manager.bestowalOffering()) + " (the cure table's mission row)",
                         "§7You must be of the blood yourself, standing as sire"));
             else
                 i.setItem(49, item(Material.PAPER, "§cThis temple does not bestow",
-                        "§7" + (rel == null ? "Its faith is unknown." : rel.name() + " is not a vampire-founded faith")
+                        "§7" + (rel == null ? "Its faith is unknown." : rel.name() + " is not a vampire church")
                                 + " — bestowal lives only at a vampire church (religion-keyed, §F14.3)",
-                        "§7A church in a vampire-led faction gains no bestowal from its rulers"));
+                        "§7A faith bestows when founded in the blood — or as a state cult while its faction is vampire-led (§F16)"));
         }
         List<FaithManager.CureCandidate> cands = manager.bestowCandidates(p);
         if (cands.isEmpty())
