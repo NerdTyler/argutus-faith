@@ -3015,3 +3015,31 @@ no admin action and no data edit. The §F14.1 holder suspension is
 unchanged and still applies independently at temples a vampire-led
 faction holds for OTHER faiths. No §F14 number moved: costs, tiers,
 radii, caps and cooldowns are exactly as 1.2.12/1.2.13 left them.
+
+## Changelog — 1.2.14 state cults follow the leader (2026-12-03)
+
+Both variants (1.2.14 / 1.2.14-hybrid1). §F16 above: the vampire
+church law gains the leader derivation for state cults. New:
+VampireChurchMath.effectiveVampireChurch (pure verdict),
+FaithManager.vampireChurch (THE read — cult faction parsed from the
+record id, leader's blood read live through the Factions/Races
+hooks), RecordFormat.directoryLines overload taking the caller's
+verdict. Every §F14 gate moved from the raw founder stamp to the
+effective read: cure/blessing standings, ward form, the three
+bestowal gates, NPC officiation mode, urging (readout + drift), the
+directory lines, the hub ward/bestow panels. Stamp bookkeeping
+(backfill, registry merge, /faith founderstamp) untouched; for a
+cult the stored stamp is now only the dark-hook fallback. No §F14
+number moved. Suites: 174/174 counted per variant (169 baseline +
+4 §F16 VampireChurchMath pins + 1 RecordFormat pin). Trees
+byte-identical except the plugin.yml version line. Commit 5513b2a,
+pushed to all three homes (GitHub + ngit + Forgejo mirror, heads
+verified equal) — the same commit also carries the §F15 registry
+wave (1.2.13), which had been built and deployed but never pushed.
+DEPLOYED to both servers 2026-12-03 through the empty-server gate:
+boots verified (Done, SEVERE 0) and /faith list on BOTH servers
+reads the Cult of Argutus as "Rites: BESTOWS vampirism — a vampire's
+church; never cures · Blessing: removed — a vampire's church" while
+Tyler leads Argutus. The registry record itself is unchanged
+(founder-vampire: false, revision 2) — the derivation is live, by
+design.
