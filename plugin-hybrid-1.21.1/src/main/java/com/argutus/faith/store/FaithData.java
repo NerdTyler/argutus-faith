@@ -55,6 +55,13 @@ public final class FaithData {
     /** §F18.3 warning bands already sent per ledger entry — "templeUuid|challengerFaith" -> highest band (25/50/75) warned. */
     public final Map<String, Integer> conversionWarnings = new LinkedHashMap<>();
 
+    /** 1.2.16 (§F15 settlement shards): true once settlements live in the shared
+     *  registry — FaithStore then writes NO settlements section to faith.yml.
+     *  Transient runtime state, never part of the codec map. Local-only mode
+     *  (registry disabled/degraded) leaves it false and settlements persist
+     *  in faith.yml exactly as before. */
+    public boolean settlementsSharded;
+
     public PilgrimState pilgrim(String key) { return pilgrims.get(key); }
 
     public PilgrimState pilgrimOrCreate(String key) { return pilgrims.computeIfAbsent(key, PilgrimState::new); }

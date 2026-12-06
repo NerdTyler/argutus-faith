@@ -20,6 +20,11 @@ public final class FactionSettlement {
     private long lastSwitchAt, freedomLockUntil, switchShockUntil;
     private double censurePressure;
     private final List<String> history = new ArrayList<>();
+    // §F15 settlement-shard envelope (1.2.16, registry records only; absent from local maps unless set)
+    private long registryRevision; private String registryWriter = "";
+    /** Epoch millis the pending settlement was resolved at (stamped by MigrationLogic.resolvePending);
+     *  0 on records resolved before 1.2.16 — resolutionTimestamp() falls back to the history/signature. */
+    private long resolvedAt;
 
     public FactionSettlement(UUID factionId) { this.factionId = factionId; }
 
@@ -48,6 +53,49 @@ public final class FactionSettlement {
         s.censurePressure = m.get("censure") instanceof Number n ? n.doubleValue() : 0.0;
         if (m.get("history") instanceof List<?> l) for (Object o : l) s.history.add(String.valueOf(o));
         return s;
+    }
+
+    // ---- §F15 settlement-shard envelope (1.2.16) ----
+
+    public Map<String, Object> toRegistryMap() {
+        Map<String, Object> m = toMap();
+        m.put("revision", registryRevision); m.put("writer", registryWriter); m.put("resolved-at", resolvedAt);
+        return m;
+    }
+
+    public static FactionSettlement fromRegistryMap(Map<String, Object> m) {
+        FactionSettlement s = fromMap(m);
+        s.registryRevision = m.get("revision") instanceof Number n ? n.longValue() : 1;
+        s.registryWriter = String.valueOf(m.getOrDefault("writer", ""));
+        s.resolvedAt = m.get("resolved-at") instanceof Number n ? n.longValue() : 0L;
+        return s;
+    }
+
+    public long registryRevision() { return registryRevision; } public void setRegistryRevision(long v) { registryRevision = v; }
+    public String registryWriter() { return registryWriter; } public void setRegistryWriter(String v) { registryWriter = v == null ? "" : v; }
+    public long resolvedAt() { return resolvedAt; } public void setResolvedAt(long v) { resolvedAt = v; }
+
+    /** RESOLVED = the §F12 settlement is no longer pending. */
+    public boolean resolved() { return !settlementPending; }
+
+    /**
+     * When this settlement was resolved, best evidence available: the explicit
+     * resolved-at stamp (1.2.16+), else the newest SETTLEMENT_RESOLVED history
+     * line's timestamp, else lastSwitchAt for a resolved record (a switch is
+     * what resolved the live pre-shard records). 0 = no evidence (PENDING
+     * records, or a resolution nothing timestamped).
+     */
+    public long resolutionTimestamp() {
+        if (settlementPending) return 0L;
+        if (resolvedAt > 0) return resolvedAt;
+        long best = 0;
+        for (String line : history) {
+            if (line == null || !line.contains("SETTLEMENT_RESOLVED")) continue;
+            int bar = line.indexOf('|');
+            if (bar > 0) try { best = Math.max(best, Long.parseLong(line.substring(0, bar).trim())); }
+            catch (NumberFormatException ignored) {}
+        }
+        return best > 0 ? best : lastSwitchAt;
     }
 
     public UUID factionId() { return factionId; }

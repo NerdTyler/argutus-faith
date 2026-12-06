@@ -56,7 +56,10 @@ public final class FaithStore {
         YamlConfiguration y = new YamlConfiguration();
         Map<String, Object> m = d.toMap();
         y.set("religions", m.get("religions"));
-        y.set("settlements", m.get("settlements"));
+        // 1.2.16: once settlements live in the shared registry shards (§F15),
+        // faith.yml carries NO settlements section — the shards are the one
+        // fact. Local-only mode still writes the section as before.
+        if (!d.settlementsSharded) y.set("settlements", m.get("settlements"));
         y.set("temples", m.get("temples"));
         y.set("citizen-faith", m.get("citizen-faith"));
         y.set("drift", m.get("drift"));
