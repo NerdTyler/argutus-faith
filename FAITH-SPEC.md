@@ -3394,6 +3394,43 @@ published read).
   (they are not challengers by construction). A church already
   in its forced interval is frozen: no new accrual, no decay.
 
+## F19. Bridge announcements — faith foundings are server stories (Tyler, 2026-12-06; IMPLEMENTED in ArgutusFaith 1.2.17, 2026-12-06)
+
+Company foundings post to the bridged channel as `COMPANY_EVENT`s
+(Companies §11, Theater); faith foundings were silent log-side.
+They no longer are. `hook/FaithEvents` is the ONLY emitter of the
+structured line, in the same pipe-delimited stable format as
+`CompanyEvents` / `FactionEvents`:
+
+```
+FAITH_EVENT|type=founded|faith=<name>|actor=<playerName or ->|detail=<free text, no pipes>
+```
+
+- **Type `founded` only.** Emitted exactly once per founding, at
+  the two record-birth points: `FaithManager.foundReligion` (every
+  founding route that creates a religion — GUI, text, privilege
+  foundings) and inside `foundStateCult`'s record-creation block
+  (the Cult of the State is built there directly and never funnels
+  through `foundReligion`; re-raising an existing cult record is a
+  switch, not a founding, and does not re-announce). Heresy spawns
+  (`spawnHeresy`) are NOT foundings and never announce. Seeded
+  religions are boot data, not foundings, and never announce.
+- **Detail** names the faith, its tenets and — when the record
+  carries one — its founder: `A new faith is founded: <name>
+  (<tenet1>, <tenet2>) by <founder>`. The detail is sanitized
+  (pipes → `/`, newlines → space) like the mirror emitters.
+- **Actor** is the founder's display name resolved from the
+  record: a PLAYER founder's Bukkit name, an NPC founder's citizen
+  name via the Npcs hook. A founding whose record offers neither
+  (the Cult of the State is stamped NPC with a blank founderId by
+  design) announces with actor `-` — never an invented name.
+- The MC Bridge tails the server log and renders the `detail`
+  with a per-type emoji, on the same rails and prefixes as the
+  company/faction events ([Vanilla] on the vanilla leg). The
+  bridge-side parser whitelists type `founded`; any future
+  FAITH_EVENT type is ignored bridge-side until it is vetted
+  there, exactly like the other event families.
+
 ## Changelog — 1.2.14 state cults follow the leader (2026-12-03)
 
 Both variants (1.2.14 / 1.2.14-hybrid1). §F16 above: the vampire
@@ -3487,3 +3524,20 @@ LOCAL ONLY at ship time: built and tested, not pushed, not
 deployed — the coordinator deploys, and the migration runs at the
 first 1.2.16 enable on each server (expected live outcome in the
 §F15 addendum).
+
+## Changelog — 1.2.17 bridge announcements for faith foundings (2026-12-06)
+
+Both variants (1.2.17 / 1.2.17-hybrid1). §F19 above: faith
+foundings join company foundings on the MC Bridge. New:
+`hook/FaithEvents` (the only FAITH_EVENT emitter, format mirroring
+CompanyEvents), one `type=founded` emission at each record-birth
+point — the end of `FaithManager.foundReligion` and the
+record-creation block of `foundStateCult` — with the founder's
+display name resolved from the record (player name, citizen name,
+or `-`). Heresy spawns and seeded religions do not announce.
+`FaithEventsTest` pins the line format (the mirror emitters carry
+no format test). Bridge-side: the mc-bridge parser gains a
+FAITH_EVENT leg (type whitelist: `founded`, ⛪ render) — staged
+with this train, deployed separately by the coordinator. Suites:
+see the staged BUILD-NOTES for the counted runs. LOCAL ONLY at
+ship time: built and tested, not pushed, not deployed.
