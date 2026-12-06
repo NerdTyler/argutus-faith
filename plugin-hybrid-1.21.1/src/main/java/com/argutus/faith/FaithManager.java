@@ -16,6 +16,8 @@ import com.argutus.faith.logic.ParityRules;
 import com.argutus.faith.logic.PilgrimageMath;
 import com.argutus.faith.logic.RecordFormat;
 import com.argutus.faith.logic.SettlementLogic;
+import com.argutus.faith.logic.SettlementMerge;
+import com.argutus.faith.store.SettlementMigration;
 import com.argutus.faith.logic.SwitchGate;
 import com.argutus.faith.logic.Tenets;
 import com.argutus.faith.logic.VampireChurchMath;
@@ -85,6 +87,8 @@ public final class FaithManager {
     private final Map<UUID, Map<String, Object>> syncedPlayerFields = new HashMap<>();
     private final Map<UUID, String> playerOwners = new HashMap<>();
     private final Map<UUID, String> syncedHolySites = new HashMap<>();
+    // 1.2.16 (§F15 settlement shards): last-synced serialized settlement forms, same baseline pattern as religions/players.
+    private final Map<UUID, String> syncedSettlements = new HashMap<>();
     private long lastSummaryPublishMillis = 0; private int stealLinesDrained = 0;
     public boolean registryActive(){return registryActive;} public String serverId(){return serverId;} public RegistryStore registryStore(){return registryStore;}
     public List<String> tenetsOf(String religionId){ Religion r=religion(religionId); return r==null?List.of():new ArrayList<>(r.tenets()); }
@@ -170,6 +174,16 @@ public final class FaithManager {
         data = store.load();
         initRegistry();
         if (registryActive) {
+            // 1.2.16: the ONE-TIME pre-shard settlement migration runs BEFORE the
+            // overlay, while data.settlements still holds this server's LOCAL
+            // records — it merges them into the shared shards (backup first,
+            // every decision reported; see SettlementMigration). Idempotent:
+            // the marker makes every later boot a no-op. A degraded boot never
+            // reaches here, so local records survive untouched until the first
+            // registry-active boot.
+            SettlementMigration.Result mig = SettlementMigration.run(plugin.getDataFolder(), data, registryStore, serverId,
+                    line -> plugin.getLogger().info(line), System.currentTimeMillis());
+            if (mig.aborted()) plugin.getLogger().warning("SETTLEMENT_SHARD_MIGRATION aborted — local settlements kept in faith.yml; will retry next boot.");
             // §F15: shared records REPLACE the local religion/player picture; citizen adherence + temples stay local (JC-1).
             overlayRegistryPicture();
             seedReligionsLocalOnly();
@@ -221,6 +235,20 @@ public final class FaithManager {
         }
         for (String id : data.religions.keySet())
             if (!sharedIds.contains(id)) plugin.getLogger().warning("REGISTRY_LOCAL_ONLY faith=" + id + " — present in the local store but NOT in the shared registry (founded during a degraded window?); it stays local-only until the merge/admin path carries it over.");
+        // 1.2.16: settlement shards REPLACE the local settlement picture, same
+        // as religions/players — and once the migration marker exists, faith.yml
+        // never carries a settlements section again (FaithStore honours the
+        // flag). No marker (migration aborted) = the local section stays as
+        // the record of last resort until the migration completes.
+        data.settlementsSharded = SettlementMigration.markerPresent(plugin.getDataFolder());
+        Set<UUID> sharedSettlementIds = new HashSet<>();
+        for (FactionSettlement s : registryStore.loadAllSettlements()) {
+            sharedSettlementIds.add(s.factionId());
+            data.settlements.put(s.factionId(), s);
+            syncedSettlements.put(s.factionId(), settlementForm(s));
+        }
+        for (UUID id : data.settlements.keySet())
+            if (!sharedSettlementIds.contains(id)) plugin.getLogger().warning("REGISTRY_LOCAL_ONLY settlement=" + id + " — present in the local store but NOT in the shared registry (migration aborted or record born in a degraded window?); it stays local until the next save's merge-on-write carries it into its shard.");
         for (PlayerRegistryRecord pr : registryStore.loadAllPlayers()) {
             if (pr.pilgrim() != null) data.pilgrims.put(pr.pilgrim().key(), pr.pilgrim());
             if (pr.faith() == null || pr.faith().isEmpty()) data.playerFaith.remove(pr.player());
@@ -255,6 +283,10 @@ public final class FaithManager {
     }
     private static String registryPlayerForm(String faith, PilgrimState st, String world) {
         return faith + "|" + (st == null ? "" : String.valueOf(st.toMap())) + "|" + world;
+    }
+    /** 1.2.16: canonical CONTENT form for settlement dirty-checking (revision/writer envelope excluded). */
+    private static String settlementForm(FactionSettlement s) {
+        return String.valueOf(s.toMap());
     }
 
     /** §F15 fix wave 2 (re-audit L1c): the CONTENT field maps the three-way merge
@@ -338,6 +370,7 @@ public final class FaithManager {
     public String registryStatus() {
         return "registry active=" + registryActive + " degraded=" + registryDegraded + " server=" + serverId
             + " religions=" + (registryStore==null?0:registryStore.loadAllReligions().size())
+            + " settlements=" + (registryStore==null?0:registryStore.loadAllSettlements().size())
             + " ownerHeartbeatAgeMs=" + (registryStore==null?-1:registryStore.heartbeatAgeMillis("VANILLA".equals(serverId)?"HYBRID":"VANILLA", System.currentTimeMillis()))
             + " steals=" + (registryStore==null?List.of():registryStore.stealLog());
     }
@@ -358,6 +391,23 @@ public final class FaithManager {
         // a never-shared local record is left alone (named at boot as REGISTRY_LOCAL_ONLY).
         else if(l.status()==RegistryStore.Status.CORRUPT){ data.religions.remove(id); syncedReligions.remove(id); syncedReligionFields.remove(id); }
         else if(l.status()==RegistryStore.Status.MISSING && syncedReligions.containsKey(id)){ data.religions.remove(id); syncedReligions.remove(id); syncedReligionFields.remove(id); }
+    }
+    /** 1.2.16 (§F15 settlement shards): load-fresh settlement read — the shard
+     * replaces the local picture on every standing/legal-effect read (state
+     * faith, §F9/§F10 gate, pending flags), exactly like refreshReligion.
+     * CORRUPT reads ABSENT (fail-closed, audit S1 shape); MISSING drops a
+     * baseline-known record; a never-shared local record is left alone. */
+    private void refreshSettlement(UUID factionId){
+        if(!registryActive||factionId==null)return;
+        RegistryStore.Loaded<FactionSettlement> l=registryStore.loadSettlement(factionId);
+        if(l.status()==RegistryStore.Status.OK){ data.settlements.put(factionId,l.value()); syncedSettlements.put(factionId,settlementForm(l.value())); }
+        else if(l.status()==RegistryStore.Status.CORRUPT){ data.settlements.remove(factionId); syncedSettlements.remove(factionId); }
+        else if(l.status()==RegistryStore.Status.MISSING && syncedSettlements.containsKey(factionId)){ data.settlements.remove(factionId); syncedSettlements.remove(factionId); }
+    }
+    /** The settlement as the SHARD knows it (load-fresh in registry mode). */
+    public FactionSettlement settlementOf(UUID factionId) {
+        refreshSettlement(factionId);
+        return factionId == null ? null : data.settlement(factionId);
     }
 
     /** Load-fresh player read (fix wave, audit L1): the shared player record replaces
@@ -512,6 +562,53 @@ public final class FaithManager {
             }
             if (s == RegistryStore.Status.OK) { syncedPlayers.put(pid, form); syncedPlayerFields.put(pid, playerFields(pid, faith, st, world)); playerOwners.put(pid, serverId); }
             else plugin.getLogger().warning("REGISTRY_SYNC_FAILED player=" + pid + " status=" + s + " — local change kept locally; the next save retries.");
+        }
+        // ---- settlements (1.2.16: §F15 shards — merge-on-write, never a blind overwrite) ----
+        for (FactionSettlement local : new ArrayList<>(data.settlements.values())) {
+            UUID fid = local.factionId();
+            String form = settlementForm(local);
+            if (form.equals(syncedSettlements.get(fid))) continue;
+            RegistryStore.Loaded<FactionSettlement> cur = registryStore.loadSettlement(fid);
+            if (cur.status() == RegistryStore.Status.CORRUPT) { plugin.getLogger().warning("REGISTRY_SYNC_FAILED settlement=" + fid + " reason=CORRUPT (quarantined record is never overwritten)"); continue; }
+            if (cur.status() == RegistryStore.Status.OK && form.equals(settlementForm(cur.value()))) { syncedSettlements.put(fid, form); local.setRegistryRevision(cur.value().registryRevision()); continue; }
+            if (cur.status() == RegistryStore.Status.OK) {
+                // The shard moved (or was never baselined): MERGE, per SettlementMerge —
+                // RESOLVED beats PENDING, both-resolved conflicts arbitrate by resolution
+                // timestamp with the shard standing on no evidence, histories union.
+                SettlementMerge.Outcome outcome = SettlementMerge.merge(local, cur.value());
+                FactionSettlement winner = outcome.winner();
+                if (outcome.conflict()) {
+                    String line = "REGISTRY_SYNC_CONFLICT record=settlement:" + fid
+                        + " local='" + SettlementMerge.describe(local) + "' (server " + serverId + ")"
+                        + " registry='" + SettlementMerge.describe(cur.value()) + "' (server " + (cur.value().registryWriter().isEmpty() ? "?" : cur.value().registryWriter()) + ")"
+                        + " rule=" + outcome.rule() + " winner=" + outcome.winnerSide() + " — see SettlementMerge (§F15, 1.2.16)";
+                    plugin.getLogger().warning(line);
+                    data.addEvent(System.currentTimeMillis() + "|" + line);
+                }
+                if (settlementForm(winner).equals(settlementForm(cur.value()))) {
+                    // The merge kept the shard whole (plus at most its own history): install + baseline, no write.
+                    data.settlements.put(fid, cur.value()); syncedSettlements.put(fid, settlementForm(cur.value()));
+                    continue;
+                }
+                FactionSettlement copy = FactionSettlement.fromRegistryMap(winner.toRegistryMap());
+                RegistryStore.Status s = registryStore.writeSettlement(copy, cur.revision(), serverId);
+                if (s == RegistryStore.Status.STALE) { // reload + re-merge + retry ONCE (spine rule 3)
+                    RegistryStore.Loaded<FactionSettlement> re = registryStore.loadSettlement(fid);
+                    if (re.status() == RegistryStore.Status.OK) {
+                        FactionSettlement retry = FactionSettlement.fromRegistryMap(SettlementMerge.merge(local, re.value()).winner().toRegistryMap());
+                        s = registryStore.writeSettlement(retry, re.revision(), serverId);
+                        if (s == RegistryStore.Status.OK) copy = retry;
+                    }
+                }
+                if (s == RegistryStore.Status.OK) { data.settlements.put(fid, copy); syncedSettlements.put(fid, settlementForm(copy)); }
+                else plugin.getLogger().warning("REGISTRY_SYNC_FAILED settlement=" + fid + " status=" + s + " — local change kept locally; the next save retries.");
+                continue;
+            }
+            // No shard yet: first write, revision 1.
+            FactionSettlement copy = FactionSettlement.fromRegistryMap(local.toRegistryMap());
+            RegistryStore.Status s = registryStore.writeSettlement(copy, 0, serverId);
+            if (s == RegistryStore.Status.OK) { local.setRegistryRevision(copy.registryRevision()); syncedSettlements.put(fid, form); }
+            else plugin.getLogger().warning("REGISTRY_SYNC_FAILED settlement=" + fid + " status=" + s + " — local change kept locally; the next save retries.");
         }
         // ---- holy sites (§3.4: the one temple act with a registry write) ----
         Map<UUID, String> nowSites = new HashMap<>();
@@ -702,8 +799,10 @@ public final class FaithManager {
     public void runMigration() {
         if (!factions.available()) return;
         int created = 0;
-        for (FactionsHook.FactionInfo f : factions.allFactions())
+        for (FactionsHook.FactionInfo f : factions.allFactions()) {
+            refreshSettlement(f.id()); // 1.2.16: a record the other server created is seen, never duplicated as a fresh PENDING
             if (MigrationLogic.ensureRecord(data, f.id(), f.governmentId(), System.currentTimeMillis())) created++;
+        }
         if (created > 0) {
             plugin.getLogger().info("Faith settlement migration: " + created + " faction(s) flagged settlementPending (§F12).");
             save();
@@ -714,7 +813,7 @@ public final class FaithManager {
 
     public String stateFaithOf(UUID factionId) {
         if (factionId == null) return "";
-        FactionSettlement s = data.settlement(factionId);
+        FactionSettlement s = settlementOf(factionId); // 1.2.16: load-fresh from the shard
         return s == null ? "" : s.stateFaith();
     }
 
@@ -1499,6 +1598,7 @@ public final class FaithManager {
         data.religions.put(id, r);
         data.addEvent(System.currentTimeMillis() + "|RELIGION_FOUNDED " + name + " (" + id + ") by " + founderType);
         if (factionId != null) {
+            refreshSettlement(factionId); // 1.2.16: founding resolves the SHARD's settlement record
             FactionSettlement s = data.settlementOrCreate(factionId);
             if (usePrivilege) MigrationLogic.consumePrivilege(s, System.currentTimeMillis());
             s.setPreviousFaith(s.stateFaith());
@@ -1574,6 +1674,7 @@ public final class FaithManager {
                         ? "FAILED: a Cult of the State cannot be adopted — it is raised by a Fascist leader, never chosen (§F10)."
                         : "FAILED: " + target + " is not an active religion.";
         }
+        refreshSettlement(factionId); // 1.2.16: judge + mutate the shard's current record
         FactionSettlement s = data.settlementOrCreate(factionId);
         FactionsHook.FactionInfo fi = factions.available() ? factions.byId(factionId) : null;
         String gov = fi == null ? "" : fi.governmentId();
@@ -1773,7 +1874,7 @@ public final class FaithManager {
 
     /** SwitchGate.evaluate over the settlement's live state — the ONE §F9 gate computation: the verdict reads (switchVerdict/cultVerdict) and, since 1.2.9, switchStateFaith's execution gate all call this. */
     private String gateVerdict(UUID factionId, FactionsHook.FactionInfo fi, String target, double share, boolean hasTemple) {
-        FactionSettlement s = data.settlement(factionId);
+        FactionSettlement s = settlementOf(factionId); // 1.2.16: the §F9/§F10 gate judges the SHARD's record, never a stale local copy
         String gov = fi == null ? "" : fi.governmentId();
         boolean privilege = s != null && MigrationLogic.privilegeUsable(s, gov);
         long now = System.currentTimeMillis();
@@ -1794,6 +1895,7 @@ public final class FaithManager {
     };
 
     public String applyReligiousSettlement(String term, UUID winnerFaction, UUID loserFaction, String religionId) {
+        refreshSettlement(winnerFaction); refreshSettlement(loserFaction); // 1.2.16: §F11.4 terms land on the shards' records
         String result = SettlementLogic.apply(term, winnerFaction, loserFaction, religionId, data, treasuryPort,
                 (f, faith, auth) -> switchStateFaith(f, faith, null, auth),
                 new SettlementLogic.Cfg(cfg().getInt("settlement.forced-freedom-days", 30),
@@ -1817,14 +1919,14 @@ public final class FaithManager {
     }
 
     public long switchShockUntil(UUID factionId) {
-        FactionSettlement s = data.settlement(factionId);
+        FactionSettlement s = settlementOf(factionId);
         return s == null ? 0 : s.switchShockUntil();
     }
 
     // ------------------------------------------------------------ hierarchy data (§F10)
 
     public double censurePressure(UUID factionId) {
-        FactionSettlement s = data.settlement(factionId);
+        FactionSettlement s = settlementOf(factionId);
         return s == null ? 0 : s.censurePressure();
     }
 

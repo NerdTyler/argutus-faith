@@ -2944,6 +2944,103 @@ literal against itself).
   (`registry.enabled: false`) is behaviour-identical to 1.2.12:
   every fix-wave path is gated on registry activity/expectation.
 
+### F15 addendum — settlement shards (2026-12-06, IMPLEMENTED in ArgutusFaith 1.2.16)
+
+Brief 5's deferred item lands: **faction settlements join the registry
+shards.** §F15 as shipped shared religions and player records but left
+settlements in each server's LOCAL `faith.yml` (the L1 addendum named
+them "genuinely local-only by the brief, §3.5") — and the two live
+stores promptly contradicted each other (a faction RESOLVED with a
+state faith on one server, still PENDING with none on the other; a
+second faction's resolution present on one server and absent on the
+other). A faction's state religion is ONE fact; it now lives in ONE
+place.
+
+- **Shard layout.** One file per faction inside the EXISTING registry
+  root: `<registry>/settlements/<factionId>.yml`, written through the
+  same RegistryStore protocol as religions/players — load-fresh-on-read,
+  atomic temp + rename, revision + writer envelope (`revision`,
+  `writer`, `resolved-at` ride the registry map only), per-record lock
+  dir `settlement-<factionId>` with the same stale-steal law, corrupt
+  files quarantined by rename and read ABSENT, never overwritten. No
+  owner law: either world may resolve a settlement; arbitration is the
+  merge rule below, not ownership. `RegistryStore` gains
+  `loadSettlement / writeSettlement / mutateSettlement /
+  loadAllSettlements` beside the religion/player legs — no parallel
+  protocol was invented.
+- **What crosses, what stays.** Settlements cross. Temples, citizen
+  adherence, drift progress and NPC sire stamps stay LOCAL in
+  `faith.yml` per JC-1 — unchanged. In registry mode `faith.yml`
+  carries NO `settlements` section at all (the frozen-key set loses
+  exactly that one key, by this design change); local-only mode
+  (`registry.enabled: false`) persists settlements in `faith.yml`
+  exactly as before.
+- **Reads and writes.** Every standing settlement read is load-fresh
+  from the shard: `stateFaithOf`, the §F9/§F10 gate (`gateVerdict` —
+  still the ONE GateInput construction), switch-shock and censure
+  reads, settlement-pending flags, and the §F12 first-sight scan
+  (a record the other server created is seen, never re-created as a
+  fresh PENDING). Every write — settlement resolution, `/faith adopt`
+  and the whole switch machinery, founding-for-a-faction, §F11.4
+  settlement terms — lands through `save()`'s registry sync, whose
+  settlement leg is **merge-on-write**: the local record is compared
+  against a FRESH shard load, and any divergence is arbitrated by the
+  pure rule in `logic/SettlementMerge` and written revision-checked
+  (STALE reloads, re-merges, retries ONCE). Both-resolved conflicts
+  surface as `REGISTRY_SYNC_CONFLICT` in the console AND the local
+  Faith event log, like the L1(c) three-way branch.
+- **The merge rule (`logic/SettlementMerge`).** A RESOLVED settlement
+  beats a PENDING one — a faction that has chosen is never un-chosen
+  by a stale pending copy. Both RESOLVED naming DIFFERENT faiths is a
+  CONFLICT: the later resolution timestamp wins (the `resolved-at`
+  stamp, stamped by `MigrationLogic.resolvePending` from 1.2.16;
+  pre-shard records fall back to their newest `SETTLEMENT_RESOLVED`
+  history line, then `last-switch-at`); with no usable evidence the
+  existing SHARD stands — the registry version stands, the L1(c)
+  precedent. Both RESOLVED naming the same faith, or both PENDING:
+  the shard stands. A record present on only one side carries over
+  whole. Either way the winner's history is the UNION of both sides'
+  histories, deduplicated and timestamp-sorted — the losing side's
+  law is displaced, its story is not lost. Inputs are never mutated.
+- **One-time migration (`store/SettlementMigration`).** In code, at
+  first registry-active enable, idempotent via the marker file
+  `settlements-shard-migrated.marker` in the plugin data dir (a
+  degraded boot never runs it and leaves local records untouched).
+  (a) `faith.yml` is FIRST copied to
+  `faith.yml.bak-<timestamp>-preshard`. (b) Each local settlement is
+  merged against any existing shard per the rule above (no shard →
+  written as revision 1) and the winner written revision-checked;
+  EVERY decision — faction, both sides' status/faith, rule applied,
+  winner — is appended to `settlement-migration-report.txt` in the
+  plugin data dir AND logged to the server log. (c) Only when every
+  faction is written are the local settlements cleared and the marker
+  set; the next save writes `faith.yml` with no settlements section.
+  A CORRUPT shard or a failed write ABORTS the migration with no
+  marker and no local change — the next boot retries. Second boot is
+  a no-op (pin-tested: no revision bump, report untouched).
+- **Expected live outcome (baseline read 2026-12-06, five factions).**
+  Hybrid carries 62a99fa1 (PENDING), a0b08600 (RESOLVED →
+  `the_church_of_resurection`, privilege CONSUMED), 75797a1d
+  (PENDING), d9787768 (PENDING); vanilla carries d9787768 (RESOLVED
+  via ADOPT → `CULT_OF_STATE:d9787768-e078-4fbb-bbe0-6082dcfc892f`,
+  last-switch-at 1796005231061) and e1320d43 (PENDING). Whichever
+  server boots 1.2.16 first writes its records as shards; the second
+  server's migration merges: **five shards** — d9787768 RESOLVED →
+  the Cult of Argutus record (vanilla's RESOLVED beats hybrid's
+  PENDING, histories union-merged), a0b08600 RESOLVED → Church of
+  Resurection carried whole from hybrid, the other three PENDING
+  carried whole. No both-resolved conflict exists in the live data.
+- **No law moved.** No §F9–§F14 number, gate, or rite rule changes;
+  the change is storage + arbitration only. Local-only mode is
+  behaviour-identical to 1.2.15. Suites: 221/221 counted per variant
+  (202 baseline + 19 new pins: SettlementMerge rules incl. the five
+  live shapes, RegistryStore settlement protocol + revision bump,
+  migration union outcome + idempotency + section removal, and
+  manager-level cross-server settlement reads). Trees byte-identical
+  except the plugin.yml version line. NOT deployed — the coordinator
+  deploys; the migration runs itself at the first 1.2.16 enable on
+  each server.
+
 ## Changelog — 1.2.13 the Cross-Server Faith Registry (2026-11-30)
 
 Both variants (1.2.13 / 1.2.13-hybrid1). Wave 2 item 4, per
@@ -3369,3 +3466,24 @@ No §F1–§F16 number moved except where §F18.1's composition
 multiplies a drift step by design. Trees byte-identical except
 pom.xml + plugin.yml. LOCAL ONLY at ship time: built and tested,
 not pushed, not deployed.
+
+## Changelog — 1.2.16 settlement shards (2026-12-06)
+
+Both variants (1.2.16 / 1.2.16-hybrid1). Storage-only change, per
+the §F15 addendum above: faction settlements move out of local
+`faith.yml` into per-faction shards in the shared registry
+(`<registry>/settlements/<factionId>.yml`) on the existing
+RegistryStore protocol. New: the RegistryStore settlement leg,
+`logic/SettlementMerge` (RESOLVED-beats-PENDING arbitration,
+both-resolved conflict by resolution timestamp, history union),
+`store/SettlementMigration` (one-time, backup-first, marker-gated,
+fully reported), the `resolved-at` stamp in
+`MigrationLogic.resolvePending`, load-fresh settlement reads at the
+standing seams (`stateFaithOf`, the §F9/§F10 gate, §F12 scan), and
+merge-on-write in `save()`'s registry sync. Temples, citizen faith
+and drift stay local (JC-1). Suites: 221/221 counted per variant.
+Trees byte-identical except pom.xml + plugin.yml version lines.
+LOCAL ONLY at ship time: built and tested, not pushed, not
+deployed — the coordinator deploys, and the migration runs at the
+first 1.2.16 enable on each server (expected live outcome in the
+§F15 addendum).

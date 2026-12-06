@@ -104,6 +104,19 @@ NPCs and Crown).
 - `FaithStore` — moves `FaithData`'s codec map to/from
   `faith.yml` in the plugin data folder. The persisted key set
   is FROZEN (renaming a key orphans live server data).
+- Settlement shards (1.2.16, §F15) — faction settlements do NOT
+  live in `faith.yml` in registry mode: `RegistryStore` keeps one
+  shard per faction at `<registry>/settlements/<factionId>.yml`
+  (revision + writer envelope, per-record lock, atomic write), and
+  `FaithStore` writes no `settlements` section once
+  `FaithData.settlementsSharded` is set. `SettlementMigration`
+  performs the one-time pre-shard move (backup + marker +
+  report); `SettlementMerge` arbitrates local-vs-shard
+  disagreements. Temples, citizen faith and drift stay local in
+  `faith.yml` per §F15 JC-1. Local-only mode (registry disabled)
+  still persists settlements in `faith.yml` as before — the one
+  sanctioned exception to the frozen-key note above, and it is
+  exactly the §F15/1.2.16 design change, not a rename.
 - Config: `config.yml` (plugin resource) — every design number
   is a config key; code reads via `FaithManager.cfg()` /
   `pgLong/pgDouble/pgInt` for the `pilgrimage.*` subtree.

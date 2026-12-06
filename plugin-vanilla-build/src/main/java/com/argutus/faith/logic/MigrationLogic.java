@@ -39,6 +39,7 @@ public final class MigrationLogic {
     public static void resolvePending(FactionSettlement s, String how, long now) {
         if (s == null) return;
         s.setSettlementPending(false);
+        s.setResolvedAt(now); // 1.2.16: the shard merge's both-resolved rule reads this stamp
         s.addHistory(now + "|SETTLEMENT_RESOLVED via " + how);
     }
 

@@ -17,6 +17,7 @@ public final class RegistryStore {
     static String safe(String id){return id.replaceAll("[^A-Za-z0-9._-]","_");}
     File religionFile(String id){return new File(new File(root,"religions"),safe(id)+".yml");}
     File playerFile(UUID u){return new File(new File(root,"players"),u+".yml");}
+    File settlementFile(UUID u){return new File(new File(root,"settlements"),u+".yml");}
     // ---- locks ----
     public boolean tryLock(String kind,String id,String server){
         File lock=new File(new File(root,"locks"),safe(kind+"-"+id)+".lock");
@@ -98,6 +99,33 @@ public final class RegistryStore {
             if(cur.status()!=Status.OK)copy.setRevision(0);
             if(!Boolean.TRUE.equals(fn.apply(copy)))return Status.OK;
             Status s=writePlayer(copy,server);
+            if(s!=Status.STALE||!RegistryMath.mayRetry(attempt))return s;}}
+    // ---- settlements (1.2.16: §F15 shards — one file per faction, same protocol as religions/players) ----
+    public Loaded<FactionSettlement> loadSettlement(UUID u){
+        File f=settlementFile(u); if(!f.exists())return new Loaded<>(Status.MISSING,null,0);
+        try{FactionSettlement s=FactionSettlement.fromRegistryMap(readMap(f,"settlement"));return new Loaded<>(Status.OK,s,s.registryRevision());}
+        catch(RuntimeException e){appendEvent("REGISTRY_RECORD_CORRUPT record="+u);quarantine(f);return new Loaded<>(Status.CORRUPT,null,0);}}
+    /** Revision-checked write, the religion shape minus owner law (a settlement has no owner server — either world may resolve it, the merge rule in SettlementMerge arbitrates). On success revision bumps by 1. */
+    public Status writeSettlement(FactionSettlement s,long expectedRevision,String server){
+        if(!tryLock("settlement",String.valueOf(s.factionId()),server))return Status.LOCKED;
+        try{Loaded<FactionSettlement> cur=loadSettlement(s.factionId());
+            if(cur.status()==Status.CORRUPT)return Status.CORRUPT;
+            if(cur.status()==Status.OK){
+                if(cur.revision()!=expectedRevision)return Status.STALE;
+                s.setRegistryRevision(cur.revision()+1);
+            } else s.setRegistryRevision(1);
+            s.setRegistryWriter(server);
+            atomicWrite(settlementFile(s.factionId()),s.toRegistryMap(),"settlement");return Status.OK;
+        }catch(IOException e){return Status.CORRUPT;}finally{unlock("settlement",String.valueOf(s.factionId()));}}
+    public List<FactionSettlement> loadAllSettlements(){List<FactionSettlement> out=new ArrayList<>();File d=new File(root,"settlements");File[] fs=d.listFiles((a,b)->b.endsWith(".yml"));if(fs!=null)for(File f:fs){try{Loaded<FactionSettlement> l=loadSettlement(UUID.fromString(f.getName().replaceFirst("\\.yml$","")));if(l.status()==Status.OK)out.add(l.value());}catch(IllegalArgumentException ignored){}}return out;}
+    /** read-fresh -> modify -> revision-checked write; a MISSING shard is created by the mutation (settlements are born on first sight, §F12). STALE retries ONCE (spine rule 3). */
+    public Status mutateSettlement(UUID u,String server,Function<FactionSettlement,Boolean> fn){
+        for(int attempt=0;;attempt++){Loaded<FactionSettlement> cur=loadSettlement(u);
+            if(cur.status()==Status.CORRUPT)return Status.CORRUPT;
+            FactionSettlement copy=cur.status()==Status.OK?FactionSettlement.fromRegistryMap(cur.value().toRegistryMap()):new FactionSettlement(u);
+            if(cur.status()!=Status.OK)copy.setRegistryRevision(0);
+            if(!Boolean.TRUE.equals(fn.apply(copy)))return Status.OK;
+            Status s=writeSettlement(copy,cur.status()==Status.OK?cur.revision():0,server);
             if(s!=Status.STALE||!RegistryMath.mayRetry(attempt))return s;}}
     // ---- summaries / heartbeats / leases ----
     static void moveAtomic(File tmp,File target)throws IOException{
