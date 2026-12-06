@@ -2,6 +2,7 @@ package com.argutus.faith;
 
 import com.argutus.faith.hook.ArtifactsHook;
 import com.argutus.faith.hook.FactionsHook;
+import com.argutus.faith.hook.FaithEvents;
 import com.argutus.faith.hook.NpcsHook;
 import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
@@ -1576,6 +1577,28 @@ public final class FaithManager {
     }
 
     /**
+     * Display name of a founding actor for the §F19 bridge line:
+     * the PLAYER founder's Bukkit name, or the NPC citizen founder's
+     * name when the Npcs hook can read it. Null when the record
+     * offers neither (blank/non-UUID founderId, unavailable hook) -
+     * the emitter prints "-" rather than inventing a name.
+     */
+    private String founderDisplayName(String founderType, String founderId) {
+        if (founderId == null || founderId.isBlank()) return null;
+        try {
+            UUID fid = UUID.fromString(founderId);
+            if ("PLAYER".equals(founderType)) {
+                return plugin.getServer().getOfflinePlayer(fid).getName();
+            }
+            if ("NPC".equals(founderType) && npcs.available()) {
+                NpcsHook.CitizenInfo c = npcs.citizenById(fid);
+                return c == null ? null : c.name();
+            }
+        } catch (IllegalArgumentException ignored) { /* a non-UUID founderId names nobody */ }
+        return null;
+    }
+
+    /**
      * Found a religion. When factionId != null and usePrivilege is set by
      * the caller after a MigrationLogic.privilegeUsable check, the caller
      * waives the Vault charge; this method consumes the privilege and
@@ -1607,6 +1630,7 @@ public final class FaithManager {
             MigrationLogic.resolvePending(s, usePrivilege ? "FOUND_PRIVILEGE" : "FOUND", System.currentTimeMillis());
         }
         save();
+        FaithEvents.founded(plugin, r, founderDisplayName(founderType, founderId));
         return id;
     }
 
@@ -1637,6 +1661,11 @@ public final class FaithManager {
                     "NPC", "", Tenets.CULT_TENETS, false, System.currentTimeMillis());
             if (registryActive) r.setOwnerServer(serverId);
             data.religions.put(id, r);
+            // §F19: the record is born here (foundStateCult never
+            // funnels through foundReligion) - announce the founding.
+            // The cult record carries no founder person (NPC + blank
+            // founderId by design), so the bridge line's actor is "-".
+            FaithEvents.founded(plugin, r, null);
         }
         return switchStateFaith(factionId, id, actor, "CULT");
     }

@@ -1,0 +1,2 @@
+c1dc07d43ec01fd83012cb1f18aee2160fc057d261c30d301b953041659aec89  ArgutusFaith-1.2.12.jar
+bb317f6b59efbd847aa9162e00dfa0980acd21260f4549f7f22435c44a7cf4dd  ArgutusFaith-1.2.12-hybrid1.jar
