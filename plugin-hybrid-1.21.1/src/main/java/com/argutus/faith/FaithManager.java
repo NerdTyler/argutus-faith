@@ -5,7 +5,11 @@ import com.argutus.faith.hook.FactionsHook;
 import com.argutus.faith.hook.NpcsHook;
 import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
+import com.argutus.faith.logic.ComplianceMath;
+import com.argutus.faith.logic.CorruptionStance;
 import com.argutus.faith.logic.CureMath;
+import com.argutus.faith.logic.DoctrineMath;
+import com.argutus.faith.logic.ForcedConversionMath;
 import com.argutus.faith.logic.FaithCoreMath;
 import com.argutus.faith.logic.MigrationLogic;
 import com.argutus.faith.logic.ParityRules;
@@ -30,6 +34,8 @@ import org.bukkit.Location;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.io.IOException;
 import java.time.LocalDate;
@@ -61,6 +67,7 @@ public final class FaithManager {
     private final VaultHook vault;
     private final RacesHook races;
     private final ArtifactsHook artifacts;
+    private final com.argutus.faith.hook.SorceryHook sorcery;
     private final FaithStore store;
     private FaithData data;
     // §F15 registry state
@@ -81,6 +88,67 @@ public final class FaithManager {
     private long lastSummaryPublishMillis = 0; private int stealLinesDrained = 0;
     public boolean registryActive(){return registryActive;} public String serverId(){return serverId;} public RegistryStore registryStore(){return registryStore;}
     public List<String> tenetsOf(String religionId){ Religion r=religion(religionId); return r==null?List.of():new ArrayList<>(r.tenets()); }
+    /**
+     * §F17 (1.2.15) PUBLISHED READ — the ArgutusSorcery seam
+     * (Sorcery's FaithHook.tenetNamesOf consumes exactly this shape):
+     * the faith's tenet names PLUS its corruption stance as the
+     * synthetic tenet name "CORRUPTION_<FORBID|TOLERATE|EMBRACE>",
+     * stance last. Empty for an unknown religion. A faith with no
+     * recorded stance publishes CORRUPTION_TOLERATE (the default).
+     */
+    public List<String> tenetNamesOf(String religionId){ Religion r=religion(religionId); return r==null?List.of():r.publishedTenets(); }
+    /** §F17: the faith's recorded corruption stance; the DEFAULT (TOLERATE) when the faith is unknown or has none recorded. */
+    public CorruptionStance corruptionStanceOf(String religionId){ Religion r=religion(religionId); return r==null?CorruptionStance.DEFAULT:r.corruptionStance(); }
+
+    // ------------------------------------------------------------ compliance pressure (§F18.1)
+
+    /**
+     * §F18.1 PUBLISHED STATE (the NPCs seam): one non-adherent
+     * citizen's compliance standing under a held temple's parish,
+     * rebuilt by every daily drift pass. debuffStrength is the
+     * sim-side contentment/output fraction the citizen loses while
+     * unconverted; pressureMultiplier is the §F8 step multiplier
+     * actually applied. NPCs consumes this read-only; Faith never
+     * writes NPCs' stores. Absent citizen = no parish pressure.
+     */
+    public record ComplianceState(UUID citizenId, String faithId, ComplianceMath.Tier tier,
+                                  double debuffStrength, double pressureMultiplier) {}
+    private final Map<UUID, ComplianceState> complianceStates = new HashMap<>();
+    private final Set<UUID> complianceDebuffed = new HashSet<>();
+    public ComplianceState complianceStateOf(UUID citizenId){ return citizenId==null?null:complianceStates.get(citizenId); }
+    public java.util.Collection<ComplianceState> complianceStates(){ return java.util.List.copyOf(complianceStates.values()); }
+    private boolean complianceEnabled(){ return cfg().getBoolean("compliance.enabled", true); }
+
+    /** The player leg (§F18.1), run on the minute tick: a non-adherent player standing in a held temple's parish claims carries the configured debuff, refreshed while inside and REMOVED the minute they leave, convert, or the switch turns off. */
+    @SuppressWarnings("deprecation")
+    private void compliancePlayerTick() {
+        PotionEffectType type = PotionEffectType.getByName(cfg().getString("compliance.player-debuff.effect", "MINING_FATIGUE"));
+        if (type == null) type = PotionEffectType.MINING_FATIGUE;
+        Set<UUID> inScope = new HashSet<>();
+        if (complianceEnabled() && cfg().getBoolean("compliance.player-debuff.enabled", true) && factions.available()) {
+            int ampSlight = cfg().getInt("compliance.player-debuff.amplifier", 0);
+            int ampBig = cfg().getInt("compliance.player-debuff.big-amplifier", 0);
+            for (Player p : plugin.getServer().getOnlinePlayers()) {
+                FactionsHook.FactionInfo owner = factions.claimOwnerAt(p.getLocation());
+                if (owner == null) continue;
+                Temple held = null;
+                for (Temple t : data.temples.values())
+                    if (t.factionId().equals(owner.id()) && !t.interdicted()) { held = t; break; }
+                if (held == null) continue;
+                if (held.religionId().equals(playerFaithOf(p.getUniqueId()))) continue; // adherents are exempt
+                boolean big = held.religionId().equals(stateFaithOf(owner.id()))
+                        && SwitchGate.isTheocracy(owner.governmentId());
+                p.addPotionEffect(new PotionEffect(type, 1400, big ? ampBig : ampSlight, true, false, false));
+                inScope.add(p.getUniqueId());
+            }
+        }
+        for (UUID id : new ArrayList<>(complianceDebuffed)) {
+            if (inScope.contains(id)) continue;
+            Player p = plugin.getServer().getPlayer(id);
+            if (p != null) p.removePotionEffect(type);
+        }
+        complianceDebuffed.clear(); complianceDebuffed.addAll(inScope);
+    }
     private final Random random = new Random();
 
     private static final List<String> EPITHETS = List.of("of the Open Hand", "of the Second Dawn",
@@ -94,6 +162,7 @@ public final class FaithManager {
         this.plugin = plugin; this.factions = factions; this.npcs = npcs; this.vault = vault;
         this.races = races != null ? races : new RacesHook(plugin.getLogger());
         this.artifacts = new ArtifactsHook(plugin.getLogger());
+        this.sorcery = new com.argutus.faith.hook.SorceryHook(plugin.getLogger());
         this.store = new FaithStore(plugin.getDataFolder());
     }
 
@@ -593,6 +662,7 @@ public final class FaithManager {
     public VaultHook vault() { return vault; }
     public RacesHook races() { return races; }
     public ArtifactsHook artifacts() { return artifacts; }
+    public com.argutus.faith.hook.SorceryHook sorcery() { return sorcery; }
     private FileConfiguration cfg() { return plugin.getConfig(); }
 
     // ------------------------------------------------------------ seeds + migration
@@ -801,6 +871,390 @@ public final class FaithManager {
         save();
         return "OK: founder stamp for " + r.name() + " (" + r.id() + ") is now "
                 + (vampire ? "VAMPIRE — its churches bestow and never cure." : "MORTAL — its churches stand under the ordinary law.");
+    }
+
+    /**
+     * §F17 (1.2.15): set a faith's corruption stance. The gate is the
+     * faith's own authority — its recorded PLAYER founder, or an
+     * argutusfaith.admin holder (the caller passes admin=true;
+     * console/RCON therefore works, as with /faith founderstamp).
+     * Faith has no general tenet-change surface (tenets are fixed at
+     * founding), so this dedicated record gets its own set path in
+     * the founderstamp style. A shared-state mutation: refused
+     * outright while the registry is degraded (§F15 §10), and lands
+     * through save()'s registry sync like every shared mutation.
+     */
+    public String setCorruptionStance(String religionId, String stanceName, UUID actor, boolean admin) {
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
+        Religion r = religion(religionId);
+        if (r == null) return "FAILED: unknown religion " + religionId;
+        CorruptionStance stance = CorruptionStance.parse(stanceName);
+        if (stance == null) return "FAILED: stance must be FORBID, TOLERATE or EMBRACE";
+        boolean founder = actor != null && "PLAYER".equals(r.founderType())
+                && actor.toString().equals(r.founderId());
+        if (!admin && !founder)
+            return "FAILED: only the faith's founder or an admin may set its corruption stance";
+        CorruptionStance before = r.corruptionStance();
+        r.setCorruptionStance(stance);
+        data.addEvent(System.currentTimeMillis() + "|CORRUPTION_STANCE_SET faith=" + r.id()
+                + " stance=" + before + "->" + stance + (admin && !founder ? " (admin ruling)" : " (founder)"));
+        save();
+        return "OK: corruption stance for " + r.name() + " (" + r.id() + ") is now " + stance
+                + " — its churches publish " + stance.tenetName() + " to Sorcery.";
+    }
+
+    /** The §F17/§F18.2 authority gate, shared: the faith's recorded PLAYER founder, or an admin. */
+    private boolean faithAuthority(Religion r, UUID actor, boolean admin) {
+        if (admin) return true;
+        return actor != null && r != null && "PLAYER".equals(r.founderType())
+                && actor.toString().equals(r.founderId());
+    }
+
+    // ------------------------------------------------------------ doctrinal compliance (§F18.2)
+
+    /** A temple's doctrinal standing with its faith (§F18.2). */
+    public DoctrineMath.Standing complianceStandingOf(Temple t) {
+        return t == null ? DoctrineMath.Standing.COMPLIANT : DoctrineMath.byName(t.compliance());
+    }
+
+    /** PUBLISHED READ for the Sorcery wiring crew (§F18.2 step 3): true while this temple stands under a compelled-reconsecration mark from its faith. */
+    public boolean reconsecrationCompelled(Temple t) { return t != null && t.compelledReconsecration(); }
+
+    /**
+     * The §F18.2 daily beat: one DoctrineMath verdict per temple.
+     * Causes are judged ONLY from published state — Sorcery's shrine
+     * record through the read-only SorceryHook (corruption; the
+     * recorded leader's Effective Warp) and Faith's own §F17 stance
+     * record (any corruption inside a FORBID faith is defiance of
+     * the stance, and ACUTE). Seam dark = no cause can be seen, so
+     * churches recover on schedule; Faith never writes Sorcery.
+     */
+    private void doctrineDaily(long now) {
+        if (!cfg().getBoolean("doctrine.enabled", true)) return;
+        int corruptionThreshold = cfg().getInt("doctrine.corruption-threshold", 250);
+        int warpThreshold = cfg().getInt("doctrine.leader-warp-threshold", 500);
+        int defiantDays = cfg().getInt("doctrine.defiant-days", 3);
+        int recoverDays = cfg().getInt("doctrine.recover-days", 2);
+        int schismDays = cfg().getInt("doctrine.schism-days", 14);
+        boolean schismEnabled = cfg().getBoolean("doctrine.schism-enabled", true);
+        for (Temple t : data.temples.values()) {
+            if (t.religionId() == null || t.religionId().isEmpty()) continue;
+            CorruptionStance stance = corruptionStanceOf(t.religionId());
+            Integer corruption = sorcery.shrineCorruption(t.religionId(), t.locRef());
+            boolean cause = false, acute = false;
+            if (corruption != null && corruption > 0 && stance == CorruptionStance.FORBID) { cause = true; acute = true; }
+            else if (corruption != null && corruption >= corruptionThreshold) cause = true;
+            if (!cause) {
+                String leader = sorcery.shrineLeaderUuid(t.religionId(), t.locRef());
+                if (!leader.isEmpty()) {
+                    Integer warp = null;
+                    try { warp = sorcery.effectiveWarp(UUID.fromString(leader)); }
+                    catch (IllegalArgumentException ignored) { /* an unreadable leader id is no cause */ }
+                    if (warp != null && warp >= warpThreshold) cause = true;
+                }
+            }
+            if (cause) { t.setComplianceCauseDays(t.complianceCauseDays() + 1); t.setComplianceCleanDays(0); }
+            else { t.setComplianceCleanDays(t.complianceCleanDays() + 1); t.setComplianceCauseDays(0); }
+            DoctrineMath.Standing before = complianceStandingOf(t);
+            DoctrineMath.Standing after = DoctrineMath.dailyStep(before, cause, acute,
+                    t.complianceCauseDays(), t.complianceCleanDays(), t.admonished(), defiantDays, recoverDays);
+            if (after != before) {
+                t.setCompliance(after.name());
+                data.addEvent(now + "|DOCTRINE temple=" + t.id() + " faith=" + t.religionId()
+                        + " standing " + before + "->" + after + (cause ? " (cause present" + (acute ? ", ACUTE — FORBID stance defied" : "") + ")" : " (cause absent)"));
+            }
+            if (t.interdicted()) {
+                t.setInterdictDays(t.interdictDays() + 1);
+                if (DoctrineMath.interdictLifts(complianceStandingOf(t))) {
+                    t.setInterdicted(false); t.setAdmonished(false); t.setInterdictDays(0);
+                    data.addEvent(now + "|INTERDICT_LIFTED temple=" + t.id() + " faith=" + t.religionId() + " — compliant again; its doors reopen.");
+                } else if (schismEnabled && DoctrineMath.schismDue(complianceStandingOf(t), true, t.interdictDays(), schismDays)) {
+                    // SCHISM on the §F-heresy rails: the church splits toward heresy and takes its roof with it.
+                    String parentId = t.religionId();
+                    Religion heresy = spawnHeresy(parentId, "TEMPLE_SCHISM", t.factionId().toString());
+                    if (heresy != null) {
+                        heresy.setCorruptionStance(corruptionStanceOf(parentId));
+                        t.setReligionId(heresy.id());
+                        t.setCompliance("COMPLIANT"); t.setAdmonished(false); t.setInterdicted(false);
+                        t.setInterdictDays(0); t.setComplianceCauseDays(0); t.setComplianceCleanDays(0);
+                        t.setCompelledReconsecration(false);
+                        data.conversionPressure.remove(t.id());
+                        data.addEvent(now + "|TEMPLE_SCHISM temple=" + t.id() + " split from " + parentId
+                                + " to heresy " + heresy.id() + " after " + schismDays + "+ days DEFIANT under interdict (§F18.2).");
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * §F18.2 discipline, applied by the faith's authority (its
+     * founder, or an admin — the §F17 gate). Actions: admonish /
+     * interdict / lift / compel. Temple facts are LOCAL (§F15 JC-1),
+     * so no registry refusal applies; the schism path's heresy mint
+     * runs its own shared-state refusal inside spawnHeresy.
+     * COMPEL marks the forced §5.4 reconsecration path Faith-side
+     * (reconsecrationCompelled is the published read); Sorcery owns
+     * the rite itself — see FAITH-SPEC §F18.2 for the seam.
+     */
+    public String disciplineTemple(String templeId, String action, UUID actor, boolean admin) {
+        Temple t = null;
+        try { t = data.temples.get(UUID.fromString(templeId == null ? "" : templeId)); }
+        catch (IllegalArgumentException ignored) { /* falls through to unknown */ }
+        if (t == null) return "FAILED: unknown temple " + templeId;
+        Religion faith = religion(t.religionId());
+        if (!faithAuthority(faith, actor, admin))
+            return "FAILED: only the faith's founder or an admin may discipline its churches";
+        DoctrineMath.Standing standing = complianceStandingOf(t);
+        String act = action == null ? "" : action.toLowerCase();
+        switch (act) {
+            case "admonish" -> {
+                if (!DoctrineMath.canAdmonish(standing, t.admonished()))
+                    return "FAILED: admonition needs a non-compliant, not-yet-admonished church (standing is " + standing + ")";
+                t.setAdmonished(true);
+                data.addEvent(System.currentTimeMillis() + "|ADMONITION temple=" + t.id() + " faith=" + t.religionId() + " standing=" + standing);
+                save();
+                return "OK: " + t.tier() + " of " + religionName(t.religionId()) + " is ADMONISHED — marked, and watched; it drifts back toward compliance while its cause is absent.";
+            }
+            case "interdict" -> {
+                if (!DoctrineMath.canInterdict(standing, t.admonished(), t.interdicted()))
+                    return "FAILED: interdict is the SECOND step — admonish first (or the church must stand DEFIANT); standing is " + standing;
+                t.setInterdicted(true); t.setInterdictDays(0);
+                data.addEvent(System.currentTimeMillis() + "|INTERDICT temple=" + t.id() + " faith=" + t.religionId() + " standing=" + standing + " — presence, rites and services suspended.");
+                save();
+                return "OK: INTERDICT laid on the " + t.tier() + " of " + religionName(t.religionId()) + " — it stops spreading and stops serving until it returns to compliance.";
+            }
+            case "lift" -> {
+                if (!t.interdicted()) return "FAILED: this church is not under interdict";
+                if (!DoctrineMath.interdictLifts(standing))
+                    return "FAILED: the interdict lifts when the church is COMPLIANT again (standing is " + standing + ") — discipline resolves first";
+                t.setInterdicted(false); t.setAdmonished(false); t.setInterdictDays(0);
+                data.addEvent(System.currentTimeMillis() + "|INTERDICT_LIFTED temple=" + t.id() + " faith=" + t.religionId() + " (authority)");
+                save();
+                return "OK: interdict lifted — the " + t.tier() + " of " + religionName(t.religionId()) + " serves again.";
+            }
+            case "compel" -> {
+                Integer corruption = sorcery.shrineCorruption(t.religionId(), t.locRef());
+                if (corruption == null)
+                    return "FAILED: Sorcery's shrine record for this church is unreadable — corruption cannot be verified, so the reconsecration path cannot be compelled";
+                if (corruption <= 0)
+                    return "FAILED: this church carries no corruption — there is nothing to reconsecrate";
+                t.setCompelledReconsecration(true);
+                data.addEvent(System.currentTimeMillis() + "|RECONSECRATION_COMPELLED temple=" + t.id() + " faith=" + t.religionId()
+                        + " corruption=" + corruption + " — the faith compels the §5.4 path; the source must still be dealt with.");
+                save();
+                return "OK: the " + t.tier() + " of " + religionName(t.religionId()) + " is marked COMPELLED to the reconsecration path (corruption " + corruption + "). The faith's authority offsets the source-resistance — but land, leadership and anchor must still be dealt with; the cost is not waived.";
+            }
+            default -> { return "FAILED: action must be admonish, interdict, lift or compel"; }
+        }
+    }
+
+    // ------------------------------------------------------------ forced conversion (§F18.3)
+
+    /** The §F18.3 ledger for one temple: challenger faith -> pressure points (the FaithData string codec). */
+    private Map<String, Double> pressureOf(Temple t) {
+        Map<String, Double> out = new LinkedHashMap<>();
+        String enc = data.conversionPressure.get(t.id());
+        if (enc == null || enc.isEmpty()) return out;
+        for (String part : enc.split(",")) {
+            int i = part.lastIndexOf('=');
+            if (i > 0) try { out.put(part.substring(0, i), Double.parseDouble(part.substring(i + 1))); }
+            catch (NumberFormatException ignored) { /* a corrupt entry is dropped, never fatal */ }
+        }
+        return out;
+    }
+
+    private void storePressure(Temple t, Map<String, Double> ledger) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Double> e : ledger.entrySet()) {
+            if (e.getValue() <= 0) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(e.getKey()).append('=').append(String.format(java.util.Locale.ROOT, "%.2f", e.getValue()));
+        }
+        if (sb.length() == 0) data.conversionPressure.remove(t.id());
+        else data.conversionPressure.put(t.id(), sb.toString());
+    }
+
+    /** PUBLISHED READ (§F18.3): one challenger faith's current pressure on one temple. */
+    public double conversionPressureOf(UUID templeId, String challengerFaithId) {
+        Temple t = templeId == null ? null : data.temples.get(templeId);
+        return t == null ? 0 : pressureOf(t).getOrDefault(challengerFaithId, 0.0);
+    }
+
+    /** The §F18.3 forcing threshold for a temple, from its incumbent's live strength. */
+    private double forcedThreshold(Temple t) {
+        Map<String, Integer> counts = citizenFaithCounts(t.factionId());
+        int residents = counts.values().stream().mapToInt(Integer::intValue).sum();
+        double share = residents <= 0 ? 0 : FaithCoreMath.sharePercent(counts, t.religionId()) / 100.0;
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(t.factionId()) : null;
+        boolean stateBacked = t.religionId().equals(stateFaithOf(t.factionId()));
+        return ForcedConversionMath.threshold(
+                cfg().getDouble("forced-conversion.base-threshold", 100),
+                cfg().getDouble("forced-conversion.empty-threshold", 25),
+                residents, share,
+                cfg().getDouble("forced-conversion.congregation-weight", 2.0),
+                t.holySite(), cfg().getDouble("forced-conversion.holy-site-multiplier", 3.0),
+                stateBacked, cfg().getDouble("forced-conversion.state-multiplier", 1.5),
+                stateBacked && fi != null && SwitchGate.isTheocracy(fi.governmentId()),
+                cfg().getDouble("forced-conversion.theocracy-multiplier", 2.0));
+    }
+
+    private void warnForcedConversion(Temple t, String challenger, int band, double pressure, double threshold) {
+        String msg = "§c[Faith] ⚠ Forced-conversion pressure on your " + t.tier() + " of " + religionName(t.religionId())
+                + " has reached " + band + "% of the forcing threshold — " + religionName(challenger) + " adherents are campaigning in its parish.";
+        Religion incumbent = religion(t.religionId());
+        if (incumbent != null && "PLAYER".equals(incumbent.founderType())) {
+            try {
+                Player founder = plugin.getServer().getPlayer(UUID.fromString(incumbent.founderId()));
+                if (founder != null) founder.sendMessage(msg);
+            } catch (IllegalArgumentException ignored) { /* founder id is not a player uuid */ }
+        }
+        FactionsHook.FactionInfo fi = factions.available() ? factions.byId(t.factionId()) : null;
+        if (fi != null && fi.leader() != null) {
+            Player leader = plugin.getServer().getPlayer(fi.leader());
+            if (leader != null) leader.sendMessage(msg);
+        }
+        data.addEvent(System.currentTimeMillis() + "|FORCED_CONVERSION_WARNING temple=" + t.id()
+                + " incumbent=" + t.religionId() + " challenger=" + challenger + " band=" + band
+                + " pressure=" + String.format(java.util.Locale.ROOT, "%.0f", pressure)
+                + "/" + String.format(java.util.Locale.ROOT, "%.0f", threshold));
+    }
+
+    /**
+     * The §F18.3 accrual minute: adherent PLAYERS of a challenger
+     * faith present in a church's parish (standing in the holding
+     * faction's claims, or within the parish radius of the seat)
+     * press its ledger; everyone else's ledgers decay. Guards: an
+     * INTERDICTED church cannot be pressed (its faith's discipline
+     * resolves first), a church already in its forced interval is
+     * frozen, and the incumbent's own adherents never press their
+     * own church (they are not challengers by construction).
+     * Missionary-citizen trickle: SEAM — NPCs publishes no
+     * missionary-assignment read, so citizens add nothing here
+     * (FAITH-SPEC §F18.3).
+     */
+    private void forcedConversionTick() {
+        if (!cfg().getBoolean("forced-conversion.enabled", true)) return;
+        double decay = cfg().getDouble("forced-conversion.decay-per-minute", 0.5);
+        double perWeight = cfg().getDouble("forced-conversion.accrual-per-weight-minute", 1.0);
+        double leaderW = cfg().getDouble("forced-conversion.leader-weight", 3.0);
+        double adherentW = cfg().getDouble("forced-conversion.adherent-weight", 1.0);
+        double prosMult = cfg().getDouble("forced-conversion.proselytizing-multiplier", 1.5);
+        double radius = cfg().getDouble("forced-conversion.parish-radius", 48);
+        long intervalMillis = cfg().getLong("forced-conversion.interval-days", 3) * 86_400_000L;
+        boolean changed = false;
+        for (Temple t : data.temples.values()) {
+            if (t.religionId() == null || t.religionId().isEmpty() || t.forcedPending()) continue;
+            Location seat = NpcsHook.parseLocRef(t.locRef());
+            // Weighted presence per challenger faith this minute.
+            Map<String, Double> weights = new HashMap<>();
+            Map<String, UUID> carriers = new HashMap<>();
+            if (!t.interdicted()) {
+                for (Player p : plugin.getServer().getOnlinePlayers()) {
+                    String faith = playerFaithOf(p.getUniqueId());
+                    if (faith.isEmpty() || faith.equals(t.religionId())) continue;
+                    boolean inParish = false;
+                    if (factions.available()) {
+                        FactionsHook.FactionInfo owner = factions.claimOwnerAt(p.getLocation());
+                        inParish = owner != null && owner.id().equals(t.factionId());
+                    }
+                    if (!inParish && seat != null && seat.getWorld() != null
+                            && seat.getWorld().equals(p.getWorld())
+                            && seat.distance(p.getLocation()) <= radius) inParish = true;
+                    if (!inParish) continue;
+                    Religion challenger = religion(faith);
+                    double w = (challenger != null && "PLAYER".equals(challenger.founderType())
+                            && p.getUniqueId().toString().equals(challenger.founderId())) ? leaderW : adherentW;
+                    weights.merge(faith, w, Double::sum);
+                    if (w >= weights.getOrDefault(faith, 0.0) || !carriers.containsKey(faith))
+                        carriers.put(faith, p.getUniqueId());
+                }
+            }
+            Map<String, Double> ledger = pressureOf(t);
+            Set<String> faiths = new HashSet<>(ledger.keySet()); faiths.addAll(weights.keySet());
+            if (faiths.isEmpty()) continue;
+            double threshold = forcedThreshold(t);
+            for (String challenger : faiths) {
+                Religion ch = religion(challenger);
+                double accrued = weights.containsKey(challenger)
+                        ? ForcedConversionMath.accrual(weights.get(challenger) * perWeight,
+                                ch != null && ch.proselytizing(), prosMult)
+                        : 0;
+                double before = ledger.getOrDefault(challenger, 0.0);
+                double after = ForcedConversionMath.nextPressure(before, accrued, decay);
+                if (Math.abs(after - before) > 0.001) changed = true;
+                String warnKey = t.id() + "|" + challenger;
+                int band = ForcedConversionMath.warningBand(after, threshold);
+                int warned = data.conversionWarnings.getOrDefault(warnKey, 0);
+                if (band > warned && after > 0) {
+                    warnForcedConversion(t, challenger, band, after, threshold);
+                    data.conversionWarnings.put(warnKey, band); changed = true;
+                } else if (band < warned) {
+                    data.conversionWarnings.put(warnKey, band); changed = true; // decayed: re-arm the warnings
+                }
+                if (after <= 0) { ledger.remove(challenger); data.conversionWarnings.remove(warnKey); }
+                else ledger.put(challenger, after);
+                if (!t.interdicted() && ForcedConversionMath.forced(after, threshold)) {
+                    // THRESHOLD: the §F9 contested state + a shock-style deadline, judged by the daily beat.
+                    String from = t.religionId();
+                    t.setContested(true);
+                    t.setForcedFaith(challenger);
+                    t.setForcedUntil(System.currentTimeMillis() + intervalMillis);
+                    UUID carrier = carriers.get(challenger);
+                    t.setForcedBy(carrier == null ? "" : carrier.toString());
+                    ledger.remove(challenger); data.conversionWarnings.remove(warnKey);
+                    data.addEvent(System.currentTimeMillis() + "|FORCED_CONVERSION_INTERVAL temple=" + t.id()
+                            + " " + from + " -> " + challenger + " — threshold crossed; the church stands CONTESTED and flips at the interval's end unless the interval is broken (§F18.3).");
+                    changed = true;
+                    break;
+                }
+            }
+            storePressure(t, ledger);
+        }
+        if (changed) save();
+    }
+
+    /**
+     * The §F18.3 flip, judged by the daily beat: at the interval's
+     * end the church converts to the challenger EVEN IF the
+     * incumbent's congregation share is still higher — that is what
+     * makes it forced (the §64 earning rule is a separate road and
+     * is untouched). The congregation does NOT convert with the
+     * building: no citizenFaith entry changes here. Consequences:
+     * the persecution ledger takes the grievance (§F11.1), and the
+     * published ForcedConversionEvent fires for Justice.
+     */
+    private void forcedConversionDaily(long now) {
+        if (!cfg().getBoolean("forced-conversion.enabled", true)) return;
+        for (Temple t : data.temples.values()) {
+            if (!t.forcedPending() || now < t.forcedUntil()) continue;
+            String from = t.religionId(), to = t.forcedFaith();
+            UUID actor = null;
+            try { if (!t.forcedBy().isEmpty()) actor = UUID.fromString(t.forcedBy()); }
+            catch (IllegalArgumentException ignored) { /* carrier unknown: the event carries a null actor */ }
+            t.setReligionId(to);
+            t.setContested(false); t.setForcedFaith(""); t.setForcedUntil(0); t.setForcedBy("");
+            // The new faith inherits a clean disciplinary slate; the old faith's marks do not follow the roof.
+            t.setCompliance("COMPLIANT"); t.setAdmonished(false); t.setInterdicted(false);
+            t.setInterdictDays(0); t.setComplianceCauseDays(0); t.setComplianceCleanDays(0);
+            t.setCompelledReconsecration(false);
+            data.conversionPressure.remove(t.id());
+            UUID byFaction = null;
+            if (actor != null && factions.available()) {
+                FactionsHook.FactionInfo af = factions.factionOf(actor);
+                if (af != null) byFaction = af.id();
+            }
+            if (byFaction != null)
+                recordPersecution(from, byFaction, cfg().getDouble("forced-conversion.persecution-points", 50));
+            Location seat = NpcsHook.parseLocRef(t.locRef());
+            plugin.getServer().getPluginManager().callEvent(new com.argutus.faith.event.ForcedConversionEvent(
+                    actor, t.id(), from, to, seat, t.factionId(),
+                    "Church of " + from + " at " + t.locRef() + " force-converted to " + to
+                            + " after a sustained parish campaign crossed the scaled threshold (§F18.3)."));
+            data.addEvent(now + "|FORCED_CONVERSION temple=" + t.id() + " " + from + " -> " + to
+                    + " — the building converts; the congregation keeps its faiths (§F18.3).");
+            save();
+        }
     }
 
     /** The faction that HOLDS a temple for the §F14 gates: the custodian, falling back to the registering faction. */
@@ -1449,6 +1903,7 @@ public final class FaithManager {
         Temple best = null;
         double bestD = Double.MAX_VALUE;
         for (Temple t : data.temples.values()) {
+            if (t.interdicted()) continue; // §F18.2 INTERDICT: services suspended — the temple does not answer rites
             Location tl = NpcsHook.parseLocRef(t.locRef());
             if (tl == null || tl.getWorld() == null || !tl.getWorld().equals(loc.getWorld())) continue;
             double d = tl.distance(loc);
@@ -2049,6 +2504,7 @@ public final class FaithManager {
         if (loc == null || loc.getWorld() == null) return null;
         for (Temple t : data.temples.values()) {
             if (!t.religionId().equals(faithId)) continue;
+            if (t.interdicted()) continue; // §F18.2 INTERDICT: suspended churches host no rites (§F13 home-temple reads included)
             Location tl = NpcsHook.parseLocRef(t.locRef());
             if (tl == null || tl.getWorld() == null || !tl.getWorld().equals(loc.getWorld())) continue;
             double d = tl.distance(loc);
@@ -3418,6 +3874,8 @@ public final class FaithManager {
 
     private void minuteTick() {
         registryTick();
+        compliancePlayerTick();
+        forcedConversionTick();
         ZoneId tz = ZoneId.of(cfg().getString("timezone", "America/Detroit"));
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
@@ -3453,6 +3911,8 @@ public final class FaithManager {
         cultCollapseCheck(now);
         censureAndSchismDaily(now);
         driftDaily(now);
+        doctrineDaily(now);              // §F18.2 doctrinal compliance beat
+        forcedConversionDaily(now);      // §F18.3 forced-conversion intervals judged
         heresyTempleContest();
         prophetDaily(now);
         relapseDaily(now);              // §F13.7 R49 staged relapse
@@ -3578,8 +4038,13 @@ public final class FaithManager {
         // applied sequentially, so the dailyDrift arithmetic —
         // rounding included — is bit-identical.
         Map<UUID, List<Temple>> templesByFaction = new HashMap<>();
-        for (Temple t : data.temples.values())
+        for (Temple t : data.temples.values()) {
+            // §F18.2 INTERDICT: a suspended church does not project —
+            // no drift target, no compliance pressure (§F18.1 rides
+            // this same index, so the interdict stills both).
+            if (t.interdicted()) continue;
             templesByFaction.computeIfAbsent(t.factionId(), k -> new ArrayList<>()).add(t);
+        }
         Map<UUID, Set<String>> priestFaithsByFaction = new HashMap<>();
         for (NpcsHook.CitizenInfo other : citizens) {
             if (!other.priest() || other.ownerFactionId() == null) continue;
@@ -3609,6 +4074,7 @@ public final class FaithManager {
         // loaded FRESH at the daily pass — one fresh read per target faith per pass,
         // never the boot cache (FaithManager drift path, §F14 surface).
         Map<String, Religion> urgingReads = new HashMap<>();
+        Map<UUID, ComplianceState> newComplianceStates = new HashMap<>();
         for (NpcsHook.CitizenInfo c : citizens) {
             if (!c.alive() || c.ownerFactionId() == null) continue;
             UUID fid = c.ownerFactionId();
@@ -3652,6 +4118,26 @@ public final class FaithManager {
             if (self != null)
                 step = PilgrimageMath.driftStepWithCertainty(step, current, targetFaith,
                         self.certaintyMult(), self.certaintyUntil() > now);
+            // §F18.1 COMPLIANCE PRESSURE: a HELD temple (this pass's
+            // drift target — never the missionary-only path) leans on
+            // the non-adherents of its parish: the composed step is
+            // MULTIPLIED (ComplianceMath) and the citizen's standing
+            // is published for NPCs. BIG only where the temple's
+            // faith is the faction's state faith under a theocracy.
+            if (complianceEnabled() && cfg().getBoolean("compliance.citizen-pressure", true) && !temples.isEmpty()) {
+                FactionsHook.FactionInfo fi = factions.available() ? factions.byId(fid) : null;
+                ComplianceMath.Tier tier = ComplianceMath.tier(true,
+                        targetFaith.equals(stateFaithOf(fid)),
+                        fi != null && SwitchGate.isTheocracy(fi.governmentId()));
+                double sMult = cfg().getDouble("compliance.slight-pressure-multiplier", 1.5);
+                double bMult = cfg().getDouble("compliance.big-pressure-multiplier", 3.0);
+                step = ComplianceMath.applyPressure(step, tier, sMult, bMult);
+                newComplianceStates.put(c.id(), new ComplianceState(c.id(), targetFaith, tier,
+                        ComplianceMath.debuffStrength(tier,
+                                cfg().getDouble("compliance.slight-debuff", 0.25),
+                                cfg().getDouble("compliance.big-debuff", 0.5)),
+                        ComplianceMath.pressureMultiplier(tier, sMult, bMult)));
+            }
             String prog = data.driftProgress.getOrDefault(c.id(), targetFaith + "|0");
             String[] parts = prog.split("\\|", 2);
             double p = (parts.length == 2 && parts[0].equals(targetFaith)) ? parseD(parts[1]) : 0;
@@ -3664,6 +4150,10 @@ public final class FaithManager {
                 data.driftProgress.put(c.id(), targetFaith + "|" + p);
             }
         }
+        // §F18.1: the published compliance picture is THIS pass's —
+        // a citizen who converted, left, or lost their parish temple
+        // simply has no entry (no pressure, no debuff).
+        complianceStates.clear(); complianceStates.putAll(newComplianceStates);
     }
 
     private static double parseD(String s) { try { return Double.parseDouble(s); } catch (NumberFormatException e) { return 0; } }

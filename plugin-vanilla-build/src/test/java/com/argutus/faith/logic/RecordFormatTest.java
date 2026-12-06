@@ -31,6 +31,7 @@ class RecordFormatTest {
                 "id: test_faith",
                 "Tenets: SUN, CRAFT",
                 "Proselytizing · founded by PLAYER",
+                "Corruption stance: TOLERATE (§F17)",
                 "State: ACTIVE",
                 // §F14.5 (1.2.12): the directory gains the rites +
                 // blessing lines — SUN/CRAFT is a MISSION-posture
@@ -58,7 +59,7 @@ class RecordFormatTest {
         List<String> lines = RecordFormat.directoryLines(religion(true, "parent_faith", "HISTORICAL"));
         assertTrue(lines.contains("State: HISTORICAL"));
         assertTrue(lines.contains("Heresy of parent_faith"));
-        assertEquals(7, lines.size()); // 1.2.12: + the §F14 rites and blessing lines
+        assertEquals(8, lines.size()); // 1.2.12: + the §F14 rites and blessing lines; 1.2.15: + the §F17 corruption-stance line
     }
 
     /** FA-03: no record at all still renders the declared faith + the empty line, as both legs always have. */

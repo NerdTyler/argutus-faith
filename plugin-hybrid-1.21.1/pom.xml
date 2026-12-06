@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.argutus</groupId>
     <artifactId>ArgutusFaith</artifactId>
-    <version>1.2.14-hybrid1</version>
+    <version>1.2.15-hybrid1</version>
     <packaging>jar</packaging>
     <name>ArgutusFaith</name>
     <description>Religion addon for Argutus Gaming - religions, state faiths, temples, holy sites, religious warfare evidence</description>

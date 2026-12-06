@@ -34,6 +34,45 @@ drift:
   missionary-percent-per-day: 0.02
   urging-percent-per-day: 0.5    # §F14.6 URGING: REPLACES the temple rate when the drift target faith is founder-stamped (a vampire church preaches)
 
+compliance:                      # §F18.1 (1.2.15) COMPLIANCE PRESSURE — a held temple leans on its parish
+  enabled: true                  # MASTER KILL SWITCH: false = no citizen pressure, no published state, no player debuff
+  citizen-pressure: true         # citizens: multiplied §F8 drift + the published per-citizen compliance state for NPCs
+  slight-pressure-multiplier: 1.5  # ordinary held temple: the composed drift step x this
+  big-pressure-multiplier: 3.0     # state-faith temple inside a THEOCRACY: full strength
+  slight-debuff: 0.25            # sim-side contentment/output fraction lost while unconverted (slight tier)
+  big-debuff: 0.5                # ... at the big tier
+  player-debuff:
+    enabled: true                # non-adherent PLAYERS in a held temple's parish claims carry this effect
+    effect: MINING_FATIGUE       # the slight debuff (Tyler's calibration: Mining Fatigue I)
+    amplifier: 0                 # 0 = level I (slight tier)
+    big-amplifier: 0             # theocracy/state-faith parish — tuner headroom, ships equal to slight
+
+doctrine:                        # §F18.2 (1.2.15) DOCTRINAL COMPLIANCE — the faith leans on its own churches
+  enabled: true                  # MASTER KILL SWITCH: false = no standing drift, no schism verdicts (marks already laid still gate rites)
+  corruption-threshold: 250      # Sorcery shrine corruption at/above this is a cause (any corruption at all is an ACUTE cause in a FORBID faith)
+  leader-warp-threshold: 500    # the shrine's recorded leader at/above this Effective Warp (Sorcery) is a cause
+  defiant-days: 3                # consecutive cause days for LAX -> DEFIANT (an acute cause needs only 1)
+  recover-days: 2                # consecutive clean days per step back toward COMPLIANT (halved, rounded up, while ADMONISHED)
+  schism-days: 14                # DEFIANT under interdict this many days -> the church schisms toward heresy
+  schism-enabled: true
+
+forced-conversion:               # §F18.3 (1.2.15) FORCED CONVERSION — players lean on a church until it flips
+  enabled: true                  # MASTER KILL SWITCH: false = no accrual, no decay, no intervals judged
+  accrual-per-weight-minute: 1.0 # pressure points per minute per unit of presence weight
+  leader-weight: 3.0             # presence weight of the challenger faith's founder
+  adherent-weight: 1.0           # presence weight of an ordinary adherent
+  proselytizing-multiplier: 1.5  # proselytizing challenger faiths accrue x this
+  decay-per-minute: 0.5          # pressure lost per minute while a challenger applies none — campaigns must be sustained
+  parish-radius: 48              # a player within this many blocks of the seat is in the parish (holding-faction claims also count)
+  base-threshold: 100            # the forcing threshold before incumbent-strength scaling
+  empty-threshold: 25            # flat threshold for a church with NO resident congregation (an empty pulpit is easy to take)
+  congregation-weight: 2.0       # threshold x (1 + incumbent citizen share x this)
+  holy-site-multiplier: 3.0      # a holy-site / founding church is the hardest target in the system
+  state-multiplier: 1.5          # the incumbent is the holding faction's state faith
+  theocracy-multiplier: 2.0      # ... and that faction is a THEOCRACY — the law pushes back
+  interval-days: 3               # the §F9-style contested interval between threshold and flip
+  persecution-points: 50         # grievance fed to the §F11.1 persecution ledger against the incumbent at the flip
+
 prophet:
   daily-chance: 0.03             # ~1 per server per month (§F1)
   min-citizens-of-faith: 5

@@ -52,6 +52,7 @@ public final class RecordFormat {
         lines.add("id: " + r.id());
         lines.add("Tenets: " + String.join(", ", r.tenets()));
         lines.add((r.proselytizing() ? "Proselytizing" : "Insular") + " · founded by " + r.founderType());
+        lines.add("Corruption stance: " + r.corruptionStance() + " (§F17)");
         lines.add("State: " + r.state());
         if (r.isHeresy()) lines.add("Heresy of " + r.parentId());
         // §F14.5 (1.2.12): the directory advertises the rites — from

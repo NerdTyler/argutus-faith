@@ -203,12 +203,13 @@ class RegistryCrossServerTest {
         npcs.records.add(ManagerHarness.citizen(citizen, factionId, "", ""));
         a.registerTemple(faith, factionId, "world;0;64;0", "TEMPLE");
         a.runDaily("2026-11-30");
-        assertEquals(faith + "|0.5", a.data().driftProgress.get(citizen),
-                "one daily pass drifts the citizen at the URGING rate 0.5 (production drift path)");
+        assertEquals(faith + "|0.75", a.data().driftProgress.get(citizen),
+                "one daily pass drifts the citizen at the URGING rate 0.5 x the §F18.1 SLIGHT compliance multiplier 1.5 "
+                        + "(1.2.15: the held temple's compliance pressure composes on top of urging — the base step is still the urging rate)");
         new RegistryStore(shared, 30, 250).mutateReligion(faith, "HYBRID", false, r -> { r.setState("HISTORICAL"); return true; });
         a.runDaily("2026-12-01");
-        assertEquals(faith + "|0.65", a.data().driftProgress.get(citizen),
-                "with the shared record HISTORICAL (read load-fresh), urging stops: temple rate 0.15 applies");
+        assertEquals(faith + "|0.975", a.data().driftProgress.get(citizen),
+                "with the shared record HISTORICAL (read load-fresh), urging stops: temple rate 0.15 x §F18.1 SLIGHT 1.5 = 0.225 on top of 0.75");
     }
 
     @Test void pin12_presenceGatePerWorld() { // pin 12 + JC-2

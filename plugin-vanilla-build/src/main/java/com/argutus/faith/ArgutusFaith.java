@@ -92,7 +92,7 @@ public final class ArgutusFaith extends JavaPlugin {
         // on disable) guarantees the call, and its late-connect callback
         // re-runs the migration check once hooks connect.
         java.util.List<RetryableHook> retryHooks = java.util.List.of(
-                factions, npcs, vault, races, manager.artifacts());
+                factions, npcs, vault, races, manager.artifacts(), manager.sorcery());
         hookRetryDriver = new HookRetryDriver(this, retryHooks,
                 getConfig().getLong("hooks.retry-interval-ticks", 300L),
                 getConfig().getInt("hooks.retry-max-attempts", 40),

@@ -399,6 +399,31 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 }
                 return true;
             }
+            case "corruption" -> {
+                // §F17 (1.2.15): the corruption-stance set surface, in
+                // the founderstamp style — the manager enforces the
+                // gate (the faith's founder, or argutusfaith.admin;
+                // console/RCON counts as admin, as founderstamp does).
+                if (args.length < 3 || com.argutus.faith.logic.CorruptionStance.parse(args[2]) == null) {
+                    sender.sendMessage("§cUsage: /faith corruption <religionId> <FORBID|TOLERATE|EMBRACE>"); return true;
+                }
+                boolean admin = sender.hasPermission("argutusfaith.admin");
+                java.util.UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
+                sender.sendMessage("§e[Faith] " + manager.setCorruptionStance(args[1], args[2], actor, admin));
+                return true;
+            }
+            case "discipline" -> {
+                // §F18.2 (1.2.15): the doctrinal-discipline surface —
+                // the manager enforces the faith-authority gate (the
+                // temple's faith's founder, or argutusfaith.admin).
+                if (args.length < 3) {
+                    sender.sendMessage("§cUsage: /faith discipline <templeId> <admonish|interdict|lift|compel>"); return true;
+                }
+                boolean admin = sender.hasPermission("argutusfaith.admin");
+                java.util.UUID actor = sender instanceof Player p ? p.getUniqueId() : null;
+                sender.sendMessage("§e[Faith] " + manager.disciplineTemple(args[1], args[2], actor, admin));
+                return true;
+            }
             case "founderstamp" -> {
                 // §F14.2 (1.2.12): the admin correction surface for
                 // the backfill's UNRESOLVED list (§F13.11 precedent:
@@ -500,6 +525,11 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                             + " · custodian " + manager.factionLabel(t.custodianFactionId())
                             + (t.holySite() ? " · §6HOLY SITE§7" : "")
                             + (t.contested() ? " · §cCONTESTED§7" : "")
+                            + (!"COMPLIANT".equals(t.compliance()) ? " · §c" + t.compliance() + "§7 (§F18.2)" : "")
+                            + (t.admonished() ? " · ADMONISHED" : "")
+                            + (t.interdicted() ? " · §cINTERDICTED§7" : "")
+                            + (t.compelledReconsecration() ? " · COMPELLED TO RECONSECRATION" : "")
+                            + (t.forcedPending() ? " · §cFORCED CONVERSION PENDING -> " + t.forcedFaith() + "§7 (§F18.3)" : "")
                             + (t.occupied() ? " · OCCUPIED (R53)" : "")
                             + " · pilgrim traffic " + t.pilgrimTraffic());
                     for (String line : manager.templeRiteLines(t))
@@ -700,6 +730,8 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/faith bestow [name]   bestow vampirism at a vampire-founded temple (§F14; no name: list candidates near you; a player is OFFERED the gift — /faith bestow accept|decline answers it; a citizen: quote, repeat to perform)");
         sender.sendMessage("§7/faith ward [name]   the Ward / Mantle of the Dead at a temple (§F14; the bless grammar — no name: ward yourself; quote, repeat to perform)");
         sender.sendMessage("§7/faith founderstamp <religionId> <vampire|mortal>   admin: set a religion's §F14 founder stamp (settles the backfill's UNRESOLVED list)");
+        sender.sendMessage("§7/faith corruption <religionId> <FORBID|TOLERATE|EMBRACE>   the faith's founder (or admin): set its §F17 corruption stance — what its churches publish to Sorcery");
+        sender.sendMessage("§7/faith discipline <templeId> <admonish|interdict|lift|compel>   the faith's founder (or admin): §F18.2 discipline on one of its churches");
         sender.sendMessage("§7/faith pilgrimage ...   pilgrimage hub — destinations/declare/circuit/rite/close/abandon/record/send/policy (+ admin status/lapse/relic)");
         return true;
     }
@@ -764,7 +796,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
             // standard Companies 1.3.7 NEW-4 set).
             java.util.List<String> subs = new java.util.ArrayList<>(List.of(
                     "help", "list", "info", "temples", "history", "cbs", "events",
-                    "adopt", "none", "found", "cult", "temple", "cure", "join", "leave", "bless", "bestow", "ward", "pilgrimage"));
+                    "adopt", "none", "found", "cult", "temple", "cure", "join", "leave", "bless", "bestow", "ward", "pilgrimage", "corruption", "discipline"));
             if (sender.hasPermission("argutusfaith.admin")) {
                 subs.add(7, "daily");
                 subs.add("founderstamp"); // §F14.2: admin-gated at execution, so completion is too (FA-06 pattern)
@@ -862,6 +894,18 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                     .filter(id -> id.startsWith(args[1].toLowerCase())).toList();
         if (args.length == 3 && args[0].equalsIgnoreCase("founderstamp"))
             return List.of("vampire", "mortal").stream()
+                    .filter(s -> s.startsWith(args[2].toLowerCase())).toList();
+        if (args.length == 2 && args[0].equalsIgnoreCase("corruption"))
+            return manager.religions().stream().map(Religion::id)
+                    .filter(id -> id.startsWith(args[1].toLowerCase())).toList();
+        if (args.length == 3 && args[0].equalsIgnoreCase("corruption"))
+            return List.of("FORBID", "TOLERATE", "EMBRACE").stream()
+                    .filter(s -> s.startsWith(args[2].toUpperCase())).toList();
+        if (args.length == 2 && args[0].equalsIgnoreCase("discipline"))
+            return manager.temples().stream().map(t -> t.id().toString())
+                    .filter(id -> id.startsWith(args[1].toLowerCase())).toList();
+        if (args.length == 3 && args[0].equalsIgnoreCase("discipline"))
+            return List.of("admonish", "interdict", "lift", "compel").stream()
                     .filter(s -> s.startsWith(args[2].toLowerCase())).toList();
         return List.of();
     }

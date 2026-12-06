@@ -3016,6 +3016,287 @@ unchanged and still applies independently at temples a vampire-led
 faction holds for OTHER faiths. No §F14 number moved: costs, tiers,
 radii, caps and cooldowns are exactly as 1.2.12/1.2.13 left them.
 
+## F17. The corruption stance — a faith's doctrine on sorcery (Tyler's Sorcery train, 2026-12-05/06; IMPLEMENTED in ArgutusFaith 1.2.15, 2026-12-06)
+
+The Sorcery design brief (§6.1 of
+`~/workspace/argutus-sorcery/DESIGN-BRIEF.md`) gives every faith a
+doctrinal stance toward corruption — whether its churches may be
+corrupted, and what corruption means when it arrives — and assigns
+the mechanics to Faith: "Sorcery proposes the three stances, Faith
+owns the mechanics." This section is that ownership.
+
+**The record.** Every religion carries a **corruption stance**:
+`FORBID`, `TOLERATE`, or `EMBRACE` (`logic/CorruptionStance`). It
+is a first-class field of the religion record — NOT a third tenet:
+`Religion.tenets()` still returns exactly the founding pair, and
+no existing tenet mechanic (cure posture, synergies, similarity)
+ever sees the stance. It persists in the local codec
+(`corruption-stance` in faith.yml) and in the §F15 registry codec
+(the registry map rides `toMap`, so the stance is a shared field
+under the ordinary three-way merge). The key is written ONLY for
+a non-default stance — the §F14 founder-vampire absent-key
+precedent — so a pre-1.2.15 record and a TOLERATE record are the
+same bytes.
+
+**Default.** A faith with no recorded stance reads **TOLERATE**
+(the brief's and Sorcery's default). An unreadable stored value
+also reads TOLERATE — never a crash, never a phantom FORBID.
+
+**Meaning** (the arithmetic lives in Sorcery's ChurchLogic; Faith
+publishes the doctrine): FORBID — the dark rite is unavailable to
+the faith's churches, absorption/top-down corruption gains are
+halved. TOLERATE — all routes at base rates. EMBRACE — the dark
+rite is available and cheaper, gains run faster, and the church
+cannot reconsecrate ITSELF: only an outside church or faction can
+work its §5.4 reconsecration.
+
+**Who sets it.** Faith has no general tenet-change surface
+(tenets are fixed at founding), so the stance has its own set
+path in the founderstamp style: `/faith corruption <religionId>
+<FORBID|TOLERATE|EMBRACE>`, gated by the faith's own authority —
+its recorded PLAYER founder, or an `argutusfaith.admin` holder
+(console/RCON included, as with founderstamp). It is a
+shared-state mutation: refused outright while the registry is
+degraded (§F15 §10), and it lands through `save()`'s registry
+sync like every shared mutation. Every change is event-logged
+(`CORRUPTION_STANCE_SET`). The stance prints in the faith
+directory (`RecordFormat.directoryLines`: "Corruption stance:
+X (§F17)") — the same lines `/faith list` and the hub Directory
+carry.
+
+**The published read (the Sorcery seam).** Sorcery consumes
+doctrine through its reflective `FaithHook` — the chain
+`ArgutusFaith#manager()` → `FaithManager#religion(String)` →
+`Religion#tenets()`. 1.2.15 publishes the stance on exactly that
+shape, additively:
+
+- `FaithManager.tenetNamesOf(String religionId)` →
+  `List<String>`: the faith's tenet names PLUS the stance as the
+  synthetic tenet name **`CORRUPTION_FORBID` /
+  `CORRUPTION_TOLERATE` / `CORRUPTION_EMBRACE`**, stance last;
+  empty list for an unknown religion. This is the method
+  Sorcery's prepared `FaithHook.tenetNamesOf()` seam consumes:
+  pass a temple's `religionId`, scan the returned names for the
+  `CORRUPTION_` prefix (`CorruptionStance.fromTenetName` is the
+  reference parse).
+- `Religion.publishedTenets()` → the same list at the record
+  level (what `tenetNamesOf` returns).
+- `FaithManager.corruptionStanceOf(String religionId)` →
+  `CorruptionStance` (the DEFAULT for unknown/unrecorded), and
+  `Religion.corruptionStance()` at the record level, for direct
+  consumers.
+
+Until Sorcery's wiring lands, Sorcery's per-shrine stance record
+(default TOLERATE, admin-set) remains its working source; the
+moment it reads `tenetNamesOf`, the Faith record governs and the
+Sorcery-side record is a cache. Faith never writes Sorcery's
+stores.
+
+## F18. The compliance law — one law, three directions (Tyler, 2026-12-06; IMPLEMENTED in ArgutusFaith 1.2.15, 2026-12-06)
+
+Tyler's rulings of 2026-12-06 00:07–00:10: churches may force
+compliance on the people in their parish; a faith may force
+compliance on its own churches; and a sustained campaign of
+players may force a church itself to convert. One law, three
+directions. Severity was delegated ("slight — or big, whatever
+seems natural"); the calibration below is the shipped one, and
+every number is a config key. Each direction has its own master
+switch (`compliance.enabled`, `doctrine.enabled`,
+`forced-conversion.enabled`) in the family pattern.
+
+### F18.1 Compliance pressure — church → people
+
+A **held temple** (a registered temple of a faction — village
+churches included; their parishes are their holding faction's
+territory, cf. the village church of the NPCs spec §64, an
+external reference) projects compliance over its parish — in the
+§F8 drift machinery's terms, the citizens of the holding faction,
+whose drift target is the faction's first temple.
+
+- **Citizens.** A non-adherent citizen under a held temple drifts
+  toward the holding faith with the composed §F8 step MULTIPLIED
+  (`logic/ComplianceMath`, applied after temple/priest/urging/
+  inspiration/certainty composition — compliance composes, it
+  never replaces; the §F14.6 urging pin now reads 0.5 × 1.5 =
+  0.75 on day one for exactly this reason). While unconverted the
+  citizen carries a **sim-side compliance debuff** (a
+  contentment/output fraction), published per citizen as
+  `FaithManager.ComplianceState(citizenId, faithId, tier,
+  debuffStrength, pressureMultiplier)` via
+  `complianceStateOf(UUID)` / `complianceStates()` — rebuilt by
+  every daily drift pass; a citizen with no entry is under no
+  parish pressure. **NPCs consumption is a SEAM**: Faith publishes
+  the state read-only and never writes NPCs' stores; the NPCs
+  wiring crew applies `debuffStrength` inside the sim when it
+  chooses to consume it.
+- **Players.** A non-adherent PLAYER standing in the holding
+  faction's claims carries the configured potion debuff
+  (default **Mining Fatigue I** — `compliance.player-debuff.*`:
+  toggle, effect name, amplifiers), refreshed on the minute tick
+  while inside and REMOVED the minute they leave the parish,
+  convert (declare the holding faith), or the switch turns off.
+  Adherents of the holding faith are exempt.
+- **Tiers.** SLIGHT (ordinary held temple): drift ×
+  `compliance.slight-pressure-multiplier` (1.5), debuff
+  `compliance.slight-debuff` (0.25), player amplifier
+  `compliance.player-debuff.amplifier` (0). BIG (the temple's
+  faith is the faction's STATE faith and the faction is a
+  THEOCRACY — the church is the law): ×
+  `compliance.big-pressure-multiplier` (3.0), debuff
+  `compliance.big-debuff` (0.5), player
+  `compliance.player-debuff.big-amplifier` (0 as shipped — tuner
+  headroom). `compliance.citizen-pressure` toggles the citizen
+  leg alone.
+
+### F18.2 Doctrinal compliance — faith → its churches
+
+Every registered temple carries a **standing** with its faith:
+**COMPLIANT / LAX / DEFIANT** (`logic/DoctrineMath`, a pure state
+machine; the standing and the discipline marks persist on the
+temple record — temples are local data, §F15 JC-1).
+
+- **Causes** are judged once per daily beat, ONLY from published
+  state — Faith reads, never writes, across the boundary:
+  (a) the church is corrupted — Sorcery's shrine record through
+  the read-only reflective `SorceryHook` (the published chain
+  `ArgutusSorcery#shrineStore()` → `ShrineStore#all()` →
+  `ShrineRecord` public fields; a temple's shrine key is built
+  from its own locRef exactly as Sorcery's sync builds it);
+  corruption ≥ `doctrine.corruption-threshold` (250) is a cause,
+  and ANY corruption inside a faith whose §F17 stance is FORBID
+  is a cause and **ACUTE** (the church is doing the very thing
+  its faith forbids — cause (c), refusal of the recorded stance,
+  read in its only cleanly-readable form); (b) the shrine's
+  recorded leader's Effective Warp ≥
+  `doctrine.leader-warp-threshold` (500), read through Sorcery's
+  published `peekRecord`. Seam dark (Sorcery absent or its
+  signature drifted) = no cause can be seen: churches hold or
+  recover on schedule, and the hook logs its state once.
+- **Drift.** Cause present: COMPLIANT → LAX at once; LAX →
+  DEFIANT after `doctrine.defiant-days` (3) consecutive cause
+  days — 1 day when ACUTE. Cause absent: one step back per
+  `doctrine.recover-days` (2) consecutive clean days.
+- **Discipline** (the faith's authority — its founder or an
+  admin, the §F17 gate — via `/faith discipline <templeId>
+  <admonish|interdict|lift|compel>`, temple ids in tab
+  completion; standings and marks print in `/faith temples`):
+  (1) **ADMONITION** — the church is marked; while admonished its
+  recovery runs at half the clean-days (rounded up): admonition
+  works because the church knows it is watched. (2)
+  **INTERDICT** — needs the admonition first (or a DEFIANT
+  standing; escalation is law). A church under interdict is
+  SUSPENDED: it is skipped by the §F8 drift index (it stops
+  spreading — and stops projecting §F18.1 compliance), and by
+  the rite temple lookups (`nearestTemple`,
+  `nearestTempleOfFaith` — cures, blessings, bestowals, wards and
+  pilgrimage home-temple reads find no church there). It stops
+  earning because it stops serving. The interdict lifts — by the
+  authority's `lift`, or automatically in the beat — only when
+  the church is COMPLIANT again. (3) **FORCED RECONSECRATION
+  PATH** — `compel`, available only while Sorcery's record shows
+  the church actually corrupted, marks the temple
+  `compelledReconsecration` (the published read
+  `FaithManager.reconsecrationCompelled(Temple)`). The faith's
+  authority thereby offsets part of the §5.4 source-resistance —
+  but the SOURCE (land, leadership, anchor) must still be dealt
+  with; discipline forces the process, it does not waive the
+  cost. **SEAM**: the reconsecration mechanics live in Sorcery
+  (§5.4 of its brief); Sorcery 1.0.0 exposes no entry point to
+  begin or discount a compelled reconsecration, so 1.2.15 ships
+  the Faith-side mark + published read, and the Sorcery wiring
+  crew adds the entry point that consumes it.
+- **SCHISM.** A church DEFIANT under interdict for
+  `doctrine.schism-days` (14; `doctrine.schism-enabled`)
+  SCHISMS on the existing heresy rails: `spawnHeresy` mints a
+  heresy of its faith (inheriting its tenets and its §F17
+  stance), the temple's registry entry moves to the heresy with
+  a clean disciplinary slate, and the split is event-logged
+  (`TEMPLE_SCHISM`). The registry's own shared-state refusal
+  still governs the mint — a refused mint leaves the church
+  DEFIANT under interdict, to be judged again tomorrow.
+- **NPCs seam.** Priest replacement at a disciplined church is
+  NPCs' affair: the published facts NPCs needs are the temple
+  record itself (`interdicted()`, `compliance()`) and the
+  `INTERDICT` / `INTERDICT_LIFTED` event lines. Faith assigns no
+  priests and modifies no NPCs state.
+
+### F18.3 Forced conversion — players → churches
+
+A church carries a **pressure ledger per challenger faith**
+(`FaithData.conversionPressure`, the driftProgress string
+pattern; `logic/ForcedConversionMath` owns the arithmetic;
+`FaithManager.conversionPressureOf(templeId, faithId)` is the
+published read).
+
+- **Accrual.** On the minute tick, adherent PLAYERS of a
+  challenger faith present in the parish — standing in the
+  holding faction's claims, or within
+  `forced-conversion.parish-radius` (48) of the seat — add
+  presence weight: the challenger faith's founder
+  `forced-conversion.leader-weight` (3), an ordinary adherent
+  `forced-conversion.adherent-weight` (1), all ×
+  `forced-conversion.accrual-per-weight-minute` (1), and ×
+  `forced-conversion.proselytizing-multiplier` (1.5) when the
+  challenger proselytizes. (A priest-role weight exists in the
+  design for citizen missionaries — see the seam below; players
+  have no priest role record in Faith, so player accrual uses
+  leader/adherent.) **Missionary citizens: SEAM** — NPCs
+  publishes no missionary-assignment read across the softdepend
+  boundary, so citizens add no trickle in 1.2.15; the seam is
+  this paragraph and the ledger's shape, which already accepts
+  pressure from any source the manager is later taught to read.
+- **Decay.** A challenger that applies no pressure in a minute
+  loses `forced-conversion.decay-per-minute` (0.5) from its
+  ledger, to zero. A drive-by accomplishes nothing; the campaign
+  must be sustained.
+- **Threshold.** `base-threshold` (100) × (1 + incumbent
+  congregation share × `congregation-weight` 2.0) ×
+  `holy-site-multiplier` (3.0 — a holy-site/founding church is
+  the hardest target in the system) × `state-multiplier` (1.5
+  when the incumbent is the holding faction's state faith) ×
+  `theocracy-multiplier` (2.0 more when that faction is a
+  theocracy — the law pushes back). The congregation share is
+  the incumbent's share of the holding faction's resident
+  citizens. A church with NO resident congregation uses the flat
+  `empty-threshold` (25) with no scaling at all — an empty
+  pulpit is easy to take (cf. the §64 waiting pulpit, NPCs
+  spec, external reference).
+- **At threshold** the church enters the **contested interval**:
+  the §F9 contested state (`Temple.contested`) plus a
+  shock-style deadline `forced-conversion.interval-days` (3) —
+  the §F9 machinery's own shapes, no parallel timer system. At
+  the interval's end (judged by the daily beat) the church
+  **converts to the challenger — even if the incumbent's
+  congregation share is still higher**. That is what makes this
+  FORCED, distinct from the §64 earning rule, which still exists
+  in parallel and is untouched. **The congregation does NOT
+  convert with the building**: no citizen-faith entry changes;
+  the flipped church's §F18.1 compliance pressure now works on
+  the same citizens from the other side. The new faith inherits
+  a clean disciplinary slate (§F18.2 marks do not follow the
+  roof).
+- **Visibility.** Pressure is NOT secret: at 25/50/75% of the
+  threshold the incumbent faith's founder and the holding
+  faction's leader (when online) are warned in-game, and every
+  crossing is event-logged (`FORCED_CONVERSION_WARNING`);
+  warnings re-arm when pressure decays back below a band.
+  Standings also print on `/faith temples`.
+- **Consequences.** A completed forced conversion feeds the
+  grievance rails: `recordPersecution` against the incumbent
+  faith by the carrier's faction
+  (`forced-conversion.persecution-points`, 50; §F11.1), and
+  fires the published **`ForcedConversionEvent`**
+  (`com.argutus.faith.event`, article `FORCED_CONVERSION`,
+  Sorcery-offense pattern: actor, temple, from/to faiths, seat,
+  territory faction, evidence line) for Justice to consume — a
+  faction may outlaw forced conversion in its law code.
+  Justice-side consumption is NOT built here.
+- **Guards.** A church under INTERDICT (§F18.2) cannot be
+  pressed at all — its own faith's discipline resolves first.
+  The incumbent's own adherents never press their own church
+  (they are not challengers by construction). A church already
+  in its forced interval is frozen: no new accrual, no decay.
+
 ## Changelog — 1.2.14 state cults follow the leader (2026-12-03)
 
 Both variants (1.2.14 / 1.2.14-hybrid1). §F16 above: the vampire
@@ -3043,3 +3324,48 @@ church; never cures · Blessing: removed — a vampire's church" while
 Tyler leads Argutus. The registry record itself is unchanged
 (founder-vampire: false, revision 2) — the derivation is live, by
 design.
+
+## Changelog — 1.2.15 the corruption stance + the compliance law (2026-12-06)
+
+Both variants (1.2.15 / 1.2.15-hybrid1). Two laws land together
+(the Sorcery seam-fix train + Tyler's compliance rulings of
+2026-12-06 00:07–00:10):
+
+§F17 — the corruption stance: `logic/CorruptionStance`
+(FORBID/TOLERATE/EMBRACE, default TOLERATE) as a first-class
+Religion field, codec-written only when non-default, published
+to Sorcery as `FaithManager.tenetNamesOf` /
+`Religion.publishedTenets` (the synthetic tenet name
+`CORRUPTION_<STANCE>` rides the existing tenet-names shape;
+`tenets()` itself unchanged). Set surface
+`/faith corruption` (founder-or-admin, founderstamp style,
+registry-degraded refusal), directory line added.
+
+§F18 — the compliance law, three directions: (1) compliance
+pressure (church → people): `logic/ComplianceMath` tiers
+multiply the composed §F8 drift step (the §F14.6 urging pin's
+expectations updated for the composition: 0.5 × 1.5 = 0.75,
+then 0.975), the published per-citizen `ComplianceState` for
+NPCs (seam — NPCs consumes when it wires it), and the
+config-gated player Mining Fatigue leg on the minute tick.
+(2) Doctrinal compliance (faith → churches):
+`logic/DoctrineMath` standing machine on the temple record,
+causes read from Sorcery's published shrine state through the
+new read-only `SorceryHook` (softdepend added), discipline via
+`/faith discipline` (admonish / interdict / lift / compel),
+interdict enforced at the drift index and the rite temple
+lookups, schism onto the heresy rails, compelled-reconsecration
+as a Faith-side mark + published read (Sorcery entry point is
+the wiring crew's seam). (3) Forced conversion (players →
+churches): `logic/ForcedConversionMath`, the per-challenger
+pressure ledger on FaithData, minute accrual + decay, the
+incumbent-scaled threshold, the §F9 contested interval, the
+flip that does NOT convert the congregation, 25/50/75%
+warnings, persecution-ledger grievance, and the published
+`ForcedConversionEvent` for Justice. Missionary-citizen
+trickle is a documented seam (no published NPCs read).
+
+No §F1–§F16 number moved except where §F18.1's composition
+multiplies a drift step by design. Trees byte-identical except
+pom.xml + plugin.yml. LOCAL ONLY at ship time: built and tested,
+not pushed, not deployed.

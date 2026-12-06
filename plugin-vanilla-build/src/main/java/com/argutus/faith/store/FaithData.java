@@ -50,6 +50,10 @@ public final class FaithData {
     public final List<String> citizenCompletions = new ArrayList<>();
     /** §F14.7 NPC officiation: per-priest sire pacing — citizenUuid -> epochMillis of the priest's last NPC bestowal. */
     public final Map<UUID, Long> npcSireBestowalAt = new LinkedHashMap<>();
+    /** §F18.3 (1.2.15) forced-conversion pressure ledger — templeUuid -> "challengerFaith=points,challengerFaith=points" (the driftProgress string pattern). Only nonzero entries are kept. */
+    public final Map<UUID, String> conversionPressure = new LinkedHashMap<>();
+    /** §F18.3 warning bands already sent per ledger entry — "templeUuid|challengerFaith" -> highest band (25/50/75) warned. */
+    public final Map<String, Integer> conversionWarnings = new LinkedHashMap<>();
 
     public PilgrimState pilgrim(String key) { return pilgrims.get(key); }
 
@@ -128,6 +132,10 @@ public final class FaithData {
         m.put("citizen-completions", new ArrayList<>(citizenCompletions));
         List<String> nsb = new ArrayList<>();
         npcSireBestowalAt.forEach((k, v) -> nsb.add(k + "|" + v)); m.put("npc-sire-bestowal-at", nsb);
+        List<String> cvp = new ArrayList<>();
+        conversionPressure.forEach((k, v) -> cvp.add(k + "|" + v)); m.put("conversion-pressure", cvp);
+        List<String> cvw = new ArrayList<>();
+        conversionWarnings.forEach((k, v) -> cvw.add(k + "|" + v)); m.put("conversion-warnings", cvw);
         m.put("last-daily", lastDailyDate); m.put("heresy-seq", heresySeq);
         return m;
     }
@@ -149,6 +157,12 @@ public final class FaithData {
             String s = String.valueOf(o); int i = s.indexOf('|'); if (i > 0) d.driftProgress.put(UUID.fromString(s.substring(0, i)), s.substring(i + 1));
         }
         if (m.get("persecution") instanceof List<?> l) for (Object o : l) d.persecutionLedger.add(String.valueOf(o));
+        if (m.get("conversion-pressure") instanceof List<?> l) for (Object o : l) {
+            String s = String.valueOf(o); int i = s.indexOf('|'); if (i > 0) d.conversionPressure.put(UUID.fromString(s.substring(0, i)), s.substring(i + 1));
+        }
+        if (m.get("conversion-warnings") instanceof List<?> l) for (Object o : l) {
+            String s = String.valueOf(o); int i = s.lastIndexOf('|'); if (i > 0) try { d.conversionWarnings.put(s.substring(0, i), Integer.parseInt(s.substring(i + 1))); } catch (NumberFormatException ignored) {}
+        }
         if (m.get("events") instanceof List<?> l) for (Object o : l) d.events.add(String.valueOf(o));
         if (m.get("releases") instanceof List<?> l) for (Object o : l) d.pendingReleases.add(String.valueOf(o));
         if (m.get("remnants") instanceof List<?> l) for (Object o : l) d.remnants.add(String.valueOf(o));
