@@ -1889,6 +1889,60 @@ the seam itself) is specified from VAMPIRE-CHURCH-DESIGN.md §7/§9
 and lands in the Races build; Faith without it degrades exactly
 as above, and either deploy order is safe.
 
+### F14.9 Werewolf cure parity (Tyler, 2026-12-08; IMPLEMENTED in ArgutusFaith 1.2.18)
+
+Races gains a second subrace, WEREWOLF, in the SAME single subrace
+slot as VAMPIRE (mutually exclusive by construction). The cure rite
+generalizes to match: **a cure strips whichever curable subrace the
+patient carries** — VAMPIRE or WEREWOLF — reverting them to their
+base race, on the cure's existing rails with no new economics:
+
+- **Eligibility** is `CureMath.isCurableSubrace` / the hooks'
+  `carriesCurableSubrace` reads, replacing the cure paths'
+  vampire-only tests. Player eligibility reads Races' shipped
+  `getSubrace(UUID)` (falling back to `isVampire` / `isWerewolf`);
+  the strip goes through `cureSubrace(UUID)` when Races exposes it,
+  else the per-subrace seam (`cureVampire` / `cureWerewolf`).
+  Citizen eligibility reads the NPC record's own subrace field;
+  clearing that field strips either curse, exactly as before.
+- **Tiers, costs, payers, failure rolls are unchanged per cure
+  kind**: player cures price by the affliction's age (a werewolf
+  onset read, or unknown = ancient, as for vampires) with the
+  CATHEDRAL failure roll; citizen cures stay TEMPLE-tier with NO
+  failure roll and the officiant paying. The §F14.1 cure gates
+  (vampire-church standing, tenet posture, priest presence) bind
+  identically — they gate the RITE, not the curse. NPC officiation
+  (§F14.7) cures werewolf citizens on the same terms.
+- **Prestige**: a werewolf cure accrues Theocracy cure prestige
+  (`pendingCurePrestige` / `consumeCurePrestige`) exactly like a
+  vampire cure — same points, same per-patient window.
+- **Confirmation + relapse (§F13.7)**: the cure record stamps WHICH
+  subrace was cured (`cure-subrace` on the pilgrim record;
+  `ArgutusFaith#curedSubraceOf`). An unconfirmed werewolf cure
+  relapses through the same staged ladder and, at full relapse,
+  restores the WEREWOLF and lands in the new parallel cure state
+  **WEREWOLF_AGAIN** (sibling to VAMPIRE_AGAIN; pre-1.2.18 records
+  carry no stamp and read as vampire cures). The cure-state seam
+  Races' FaithHook reads stays a String —
+  `NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN |
+  WEREWOLF_AGAIN` — and any *_AGAIN state reads as the full-relapse
+  stage **4**, the number VAMPIRE_AGAIN has always produced; there
+  is no new numeric code. (Races-side cross-check: FaithHook's
+  relapse read must treat WEREWOLF_AGAIN like VAMPIRE_AGAIN.)
+- **Bestowal stays vampire-only** (§F14.3 is the vampire church's
+  rite): a werewolf carrier is refused as a bestowal recipient —
+  the gift cannot take while another curse rides — and werewolf
+  citizens are no longer bestowal candidates, since Faith writes
+  the citizen subrace field directly on that path.
+- **Player-facing text** names the actual curse being cured
+  (vampirism / lycanthropy) in quotes, rite results, the /faith
+  cure list and the FaithHub Cure panel; temple directory lines
+  read "cures vampirism and lycanthropy".
+
+VAMPIRE-CHURCH-DESIGN.md is unaffected in substance: the vampire
+church still bestows vampirism and never cures; §F14.9 only widens
+what the curing churches can lift.
+
 
 ## Changelog — 1.2.2 audit-fix sweep (2026-11-28)
 

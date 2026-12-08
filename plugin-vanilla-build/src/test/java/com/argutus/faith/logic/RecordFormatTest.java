@@ -36,7 +36,7 @@ class RecordFormatTest {
                 // §F14.5 (1.2.12): the directory gains the rites +
                 // blessing lines — SUN/CRAFT is a MISSION-posture
                 // mortal faith: it cures, and it blesses.
-                "Rites: cures vampirism",
+                "Rites: cures vampirism and lycanthropy",
                 "Blessing: blesses against the sickness"), lines);
         assertTrue(RecordFormat.directoryLines(religion(false, "", "ACTIVE"))
                 .contains("Insular · founded by PLAYER"));
@@ -49,7 +49,7 @@ class RecordFormatTest {
         assertTrue(stamped.contains("Rites: BESTOWS vampirism — a vampire's church; never cures"));
         assertTrue(stamped.contains("Blessing: removed — a vampire's church"));
         List<String> unstamped = RecordFormat.directoryLines(r, false);
-        assertTrue(unstamped.contains("Rites: cures vampirism"));
+        assertTrue(unstamped.contains("Rites: cures vampirism and lycanthropy"));
         // The one-arg form still reads the raw carried stamp (§F14 behaviour for pure contexts).
         assertEquals(RecordFormat.directoryLines(r, r.founderStamped()), RecordFormat.directoryLines(r));
     }

@@ -3,13 +3,22 @@ package com.argutus.faith.logic;
 import java.util.List;
 
 /**
- * Pure logic for the vampire CURE RITE (ArgutusFaith 1.1.0): how old a
- * vampirism is decides which temple tier can lift it, a faith's tenets
- * decide whether it will cure at all (and at what price), and the
- * oldest afflictions carry a chance the rite simply fails. The
- * rite this math serves is the one whose confirmation interlock
- * FAITH-SPEC §F13.7 builds on. No Bukkit
+ * Pure logic for the CURE RITE (ArgutusFaith 1.1.0; generalized in
+ * 1.2.18): how old an affliction is decides which temple tier can
+ * lift it, a faith's tenets decide whether it will cure at all (and
+ * at what price), and the oldest afflictions carry a chance the
+ * rite simply fails. The rite this math serves is the one whose
+ * confirmation interlock FAITH-SPEC §F13.7 builds on. No Bukkit
  * types — unit-tested (CureMathTest).
+ *
+ * 1.2.18 (WEREWOLF cure parity): the rite lifts a CURABLE SUBRACE —
+ * VAMPIRE or WEREWOLF, the two values of Races' single subrace slot
+ * (mutually exclusive by construction). Every rule in this class
+ * (tiers, posture, price, failure, prestige window) is subrace-blind:
+ * it prices and gates the AFFLICTION'S AGE AND THE TEMPLE, never
+ * which curse it is. The subrace vocabulary below is the one place
+ * the cure names the curse — eligibility, player-facing display,
+ * the cured-subrace stamp and the relapse state all read it here.
  */
 public final class CureMath {
     private CureMath() {}
@@ -110,6 +119,94 @@ public final class CureMath {
     /** Only CATHEDRAL-tier rites can fail; every lesser tier is certain. */
     public static double failureChance(String tier, double cathedralChance) {
         return tier != null && CATHEDRAL.equals(tier.trim().toUpperCase()) ? cathedralChance : 0;
+    }
+
+    // ------------------------------------------------------------ curable subraces (1.2.18)
+
+    /** The two curable subrace values (Races' Subrace slot): the cure strips EITHER. */
+    public static final String VAMPIRE = "VAMPIRE";
+    public static final String WEREWOLF = "WEREWOLF";
+
+    /**
+     * Normalize any subrace read (Races' getSubrace enum name, an NPC
+     * citizen record's subrace string, a stored stamp) to VAMPIRE /
+     * WEREWOLF / "" (no curable subrace). Case-insensitive and
+     * tolerant of display forms ("Vampire", "werewolf"); anything
+     * else — null, blank, an unknown subrace — reads "".
+     */
+    public static String normalizeSubrace(String subrace) {
+        if (subrace == null) return "";
+        String u = subrace.trim().toUpperCase();
+        if (u.contains("VAMPIR")) return VAMPIRE;
+        if (u.contains("WEREWOLF") || u.contains("WERE-WOLF") || u.contains("LYCAN")) return WEREWOLF;
+        return "";
+    }
+
+    /** Cure eligibility: does this subrace read carry a curse the rite can lift? */
+    public static boolean isCurableSubrace(String subrace) {
+        return !normalizeSubrace(subrace).isEmpty();
+    }
+
+    /** Lowercase singular name of the curse for player-facing text: "vampire" / "werewolf" / "subrace carrier" (generic fallback). */
+    public static String subraceDisplay(String subrace) {
+        return switch (normalizeSubrace(subrace)) {
+            case VAMPIRE -> "vampire";
+            case WEREWOLF -> "werewolf";
+            default -> "subrace carrier";
+        };
+    }
+
+    /** The condition's name for player-facing text: "vampirism" / "lycanthropy" / "the curse" (generic fallback). */
+    public static String conditionDisplay(String subrace) {
+        return switch (normalizeSubrace(subrace)) {
+            case VAMPIRE -> "vampirism";
+            case WEREWOLF -> "lycanthropy";
+            default -> "the curse";
+        };
+    }
+
+    /**
+     * The FULL-RELAPSE cure state (§F13.7) for the subrace that was
+     * cured: a cured vampire who relapses is VAMPIRE_AGAIN; a cured
+     * werewolf is WEREWOLF_AGAIN (1.2.18 — the parallel state, added
+     * at the END of the vocabulary so every pre-1.2.18 state's
+     * position is unchanged). A blank/unknown stamp defaults to
+     * VAMPIRE_AGAIN — every cure before 1.2.18 was a vampire cure,
+     * and legacy records carry no cured-subrace stamp.
+     */
+    public static String relapseStateFor(String curedSubrace) {
+        return WEREWOLF.equals(normalizeSubrace(curedSubrace)) ? "WEREWOLF_AGAIN" : "VAMPIRE_AGAIN";
+    }
+
+    /** The subrace a relapse state restores: VAMPIRE_AGAIN -> VAMPIRE, WEREWOLF_AGAIN -> WEREWOLF, anything else -> "". */
+    public static String subraceForRelapseState(String cureState) {
+        if (cureState == null) return "";
+        return switch (cureState.trim().toUpperCase()) {
+            case "VAMPIRE_AGAIN" -> VAMPIRE;
+            case "WEREWOLF_AGAIN" -> WEREWOLF;
+            default -> "";
+        };
+    }
+
+    /**
+     * THE cure-state contract Races' FaithHook reads (documented for
+     * cross-plugin checking, BUILD-NOTES 1.2.18): cureStateOf returns
+     * a STRING — NONE | UNCONFIRMED | CONFIRMED | LAPSED |
+     * VAMPIRE_AGAIN | WEREWOLF_AGAIN. There is no numeric cure-state
+     * code on the seam. The number Races derives is the RELAPSE
+     * STAGE: FaithHook.relapseStageOf maps ANY *_AGAIN state to the
+     * full-relapse stage 4 (the same 4 VAMPIRE_AGAIN has always read;
+     * WEREWOLF_AGAIN is its sibling, not a new stage), a
+     * non-UNCONFIRMED state to 0, and UNCONFIRMED to the record's
+     * relapseStage (0..4). This helper mirrors that mapping so the
+     * Faith side can pin it in tests.
+     */
+    public static int relapseStageForCureState(String cureState, int recordStage) {
+        if (cureState == null) return 0;
+        String u = cureState.trim().toUpperCase();
+        if ("VAMPIRE_AGAIN".equals(u) || "WEREWOLF_AGAIN".equals(u)) return 4;
+        if (!"UNCONFIRMED".equals(u)) return 0;
+        return Math.max(0, Math.min(4, recordStage));
     }
 
     /** Prestige may be granted again once the window has elapsed (or never granted). */

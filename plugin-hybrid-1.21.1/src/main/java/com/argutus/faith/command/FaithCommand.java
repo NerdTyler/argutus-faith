@@ -139,16 +139,18 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 if (args.length < 2) {
                     var cands = manager.cureCandidates(p);
-                    if (cands.isEmpty()) { p.sendMessage("§7[Faith] No vampires near you (players or citizens within 32 blocks)."); return true; }
+                    if (cands.isEmpty()) { p.sendMessage("§7[Faith] No vampires or werewolves near you (players or citizens within 32 blocks)."); return true; }
                     // Prices in the list (1.2.10, NEW-2): every row
                     // quotes through the same cureQuote /
                     // cureQuoteCitizen the rite charges by — the
                     // exact offering, or the refusal in its place.
-                    p.sendMessage("§e[Faith] Vampires near you — /faith cure <name> quotes the rite at a temple, the repeat performs it:");
+                    p.sendMessage("§e[Faith] The cursed near you — /faith cure <name> quotes the rite at a temple, the repeat performs it:");
                     for (var c : cands) {
                         FaithManager.CureQuote q = c.playerId() != null
                                 ? playerCureQuote(p, c.playerId()) : manager.cureQuoteCitizen(p, c.citizenId());
                         p.sendMessage("§7- " + c.displayName() + " (" + c.kind()
+                                + (q != null && q.subrace() != null && !q.subrace().isEmpty()
+                                        ? ", " + com.argutus.faith.logic.CureMath.subraceDisplay(q.subrace()) : "")
                                 + (c.race() == null || c.race().isEmpty() ? "" : ", " + c.race()) + ")"
                                 + (q == null ? " — the rite is unavailable here"
                                         : q.refusal() != null ? " — cannot be cured here: " + q.refusal()
@@ -177,7 +179,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                         p.sendMessage("§e[Faith] " + manager.performCure(p, target));
                     } else {
                         armRite(p, key);
-                        p.sendMessage("§e[Faith] Curing " + target.getName() + " at the " + q.templeTier()
+                        p.sendMessage("§e[Faith] Curing " + target.getName() + " of " + com.argutus.faith.logic.CureMath.conditionDisplay(q.subrace()) + " at the " + q.templeTier()
                                 + " of " + q.faithName() + " costs " + fmt(q.amount())
                                 + " — paid by " + target.getName() + ", the patient. Nothing is charged yet: repeat /faith cure "
                                 + targetName + " within 60 seconds to perform the rite.");
@@ -199,7 +201,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                                 p.sendMessage("§e[Faith] " + manager.performCureOnCitizen(p, c.id()));
                             } else {
                                 armRite(p, key);
-                                p.sendMessage("§e[Faith] Curing " + c.name() + " at the " + q.templeTier()
+                                p.sendMessage("§e[Faith] Curing " + c.name() + " of " + com.argutus.faith.logic.CureMath.conditionDisplay(q.subrace()) + " at the " + q.templeTier()
                                         + " of " + q.faithName() + " costs " + fmt(q.amount())
                                         + " — paid by you, the officiant (citizens hold no coin). Nothing is charged yet: repeat /faith cure "
                                         + targetName + " within 60 seconds to perform the rite.");
@@ -724,7 +726,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/faith found <name...> <tenet1> <tenet2> [insular]   found a religion (multi-word names welcome; tenets come last)");
         sender.sendMessage("§7/faith cult       found the Cult of the State (Fascist)");
         sender.sendMessage("§7/faith temple <SHRINE|TEMPLE|CATHEDRAL> [religionId]   register a temple where you stand");
-        sender.sendMessage("§7/faith cure [name]   cure vampirism at a temple (no name: list vampires near you, with prices; with a name: the first call quotes the offering, the repeat within 60s performs the rite)");
+        sender.sendMessage("§7/faith cure [name]   cure a curable subrace (vampirism or lycanthropy) at a temple (no name: list the cursed near you, with prices; with a name: the first call quotes the offering, the repeat within 60s performs the rite)");
         sender.sendMessage("§7/faith join <id>  declare a personal faith (§F6) · /faith leave   declare none");
         sender.sendMessage("§7/faith bless [name]   the blessing rite at a temple (no name: bless yourself; the first call quotes the offering, the repeat within 60s performs the rite)");
         sender.sendMessage("§7/faith bestow [name]   bestow vampirism at a vampire-founded temple (§F14; no name: list candidates near you; a player is OFFERED the gift — /faith bestow accept|decline answers it; a citizen: quote, repeat to perform)");

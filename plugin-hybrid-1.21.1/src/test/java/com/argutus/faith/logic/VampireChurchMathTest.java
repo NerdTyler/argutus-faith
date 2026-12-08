@@ -139,7 +139,7 @@ class VampireChurchMathTest {
                 VampireChurchMath.religionRitesLine(CureMath.Posture.STANDARD, true));
         assertEquals("Rites: does not cure (tenets)",
                 VampireChurchMath.religionRitesLine(CureMath.Posture.REFUSE, false));
-        assertEquals("Rites: cures vampirism",
+        assertEquals("Rites: cures vampirism and lycanthropy",
                 VampireChurchMath.religionRitesLine(CureMath.Posture.MISSION, false));
         assertEquals("Blessing: removed — a vampire's church",
                 VampireChurchMath.religionBlessingLine(CureMath.Posture.STANDARD, true));

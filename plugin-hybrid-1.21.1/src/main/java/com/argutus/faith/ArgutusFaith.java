@@ -176,8 +176,17 @@ public final class ArgutusFaith extends JavaPlugin {
     /** Citizen variant of the transmission check (citizens are blessed at temples too). */
     public boolean citizenBlessed(UUID citizenId) { return manager.citizenBlessingActive(citizenId); }
 
-    /** §F13.7 cure state for a player: NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN. */
+    /**
+     * §F13.7 cure state for a player: NONE | UNCONFIRMED | CONFIRMED |
+     * LAPSED | VAMPIRE_AGAIN | WEREWOLF_AGAIN (1.2.18 — WEREWOLF_AGAIN
+     * is the werewolf cure's full-relapse state, sibling to
+     * VAMPIRE_AGAIN; Races' FaithHook reads any *_AGAIN state as the
+     * full-relapse stage 4, exactly as VAMPIRE_AGAIN has always read).
+     */
     public String cureStateOf(UUID playerId) { return manager.cureStateOf(playerId); }
+
+    /** 1.2.18: which curable subrace a player's cure lifted: "" | VAMPIRE | WEREWOLF (legacy unstamped cures read VAMPIRE). */
+    public String curedSubraceOf(UUID playerId) { return manager.curedSubraceOf(playerId); }
 
     /** §F13.8: true while the player walks an ACTIVE pilgrimage (protected non-combatant, unless voided). */
     public boolean isActivePilgrim(UUID playerId) { return manager.isActivePilgrim(playerId); }
