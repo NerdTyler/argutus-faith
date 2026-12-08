@@ -85,7 +85,7 @@ public final class VampireChurchMath {
     public static String religionRitesLine(CureMath.Posture posture, boolean founderStamp) {
         if (founderStamp) return "Rites: BESTOWS vampirism — a vampire's church; never cures";
         if (posture == CureMath.Posture.REFUSE) return "Rites: does not cure (tenets)";
-        return "Rites: cures vampirism";
+        return "Rites: cures vampirism and lycanthropy";
     }
 
     /** Per-religion blessing line (§F14.5). REFUSE-posture faiths decline to bless on tenets — the line says so rather than claim a blessing they refuse. */

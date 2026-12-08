@@ -201,11 +201,27 @@ public final class ManagerHarness {
 
     public static final class FakeRaceManager {
         public final Set<UUID> vampires = new HashSet<>();
+        public final Set<UUID> werewolves = new HashSet<>();
         public final Map<UUID, Long> since = new HashMap<>();
         public boolean isVampire(UUID u) { return vampires.contains(u); }
         public boolean cureVampire(UUID u) { return vampires.remove(u); }
         public long vampireSinceMillis(UUID u) { return since.getOrDefault(u, 0L); }
         public boolean restoreVampire(UUID u) { vampires.add(u); return true; }
+        // 1.2.18 werewolf seams (mirroring the Races 1.4.23 generic surface Faith probes):
+        // getSubrace returns a String here; production Races returns its Subrace enum —
+        // Faith reads either via String.valueOf, so the reflective contract is the same.
+        public String getSubrace(UUID u) { return vampires.contains(u) ? "VAMPIRE" : werewolves.contains(u) ? "WEREWOLF" : null; }
+        public boolean isWerewolf(UUID u) { return werewolves.contains(u); }
+        public long werewolfSinceMillis(UUID u) { return werewolves.contains(u) ? since.getOrDefault(u, 0L) : 0L; }
+        public long subraceSinceMillis(UUID u) { return getSubrace(u) == null ? 0L : since.getOrDefault(u, 0L); }
+        public boolean cureWerewolf(UUID u) { return werewolves.remove(u); }
+        public boolean cureSubrace(UUID u) { return vampires.remove(u) | werewolves.remove(u); }
+        public boolean restoreWerewolf(UUID u) { werewolves.add(u); return true; }
+        public boolean restoreSubrace(UUID u, String subrace) {
+            if ("WEREWOLF".equals(subrace)) return restoreWerewolf(u);
+            if ("VAMPIRE".equals(subrace)) return restoreVampire(u);
+            return false;
+        }
         public void setBlessedUntil(UUID u, long until) {}
         public boolean hasVampireHistory(UUID u) { return false; }
         public boolean bestowVampire(UUID recipient, UUID sire) { vampires.add(recipient); return true; }

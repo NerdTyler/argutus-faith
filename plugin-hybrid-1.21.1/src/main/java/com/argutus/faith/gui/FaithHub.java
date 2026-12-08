@@ -157,7 +157,7 @@ public final class FaithHub implements Listener {
         i.setItem(21, item(Material.IRON_SWORD, "§eReligious Wars", "§7Read-only — declarations live in /f diplomacy"));
         i.setItem(23, item(Material.PAPER, "§eRecent Faith Events", "§7Foundings, switches, prophets, schisms"));
         i.setItem(24, item(Material.GOLDEN_APPLE, "§eBlessing", "§7The temple blessing that stops the sickness", "§7from taking root (Races SPEC, Door 3)"));
-        i.setItem(25, item(Material.SUNFLOWER, "§eCure Vampirism", "§7Perform the cure rite on a nearby vampire", "§7Stand at a temple of a willing faith"));
+        i.setItem(25, item(Material.SUNFLOWER, "§eCure the Cursed", "§7Perform the cure rite on a nearby vampire or werewolf", "§7Stand at a temple of a willing faith"));
         i.setItem(26, item(Material.REDSTONE, "§5Bestow Vampirism", "§7The vampire church's mirror rite — turn a", "§7willing recipient at a vampire-founded temple (§F14)"));
         p.openInventory(i);
     }
@@ -597,10 +597,10 @@ public final class FaithHub implements Listener {
 
     private final Map<UUID, Map<Integer, FaithManager.CureCandidate>> cureSlots = new HashMap<>();
 
-    /** Cure rite panel (1.1.0): nearby vampire players + citizens; click an entry to perform the rite. */
+    /** Cure rite panel (1.1.0; 1.2.18 werewolf parity): nearby players + citizens carrying a curable subrace; click an entry to perform the rite. */
     public void openCure(Player p) {
         viewOf.put(p.getUniqueId(), "CURE");
-        Inventory i = inv("Cure Vampirism", 54);
+        Inventory i = inv("Cure the Cursed", 54);
         Map<Integer, FaithManager.CureCandidate> slots = new HashMap<>();
         if (!manager.races().available() && !manager.npcs().available()) {
             i.setItem(22, item(Material.BARRIER, "§cCure rite unavailable",
@@ -613,8 +613,8 @@ public final class FaithHub implements Listener {
             // leg lists, and the manager speaks at click time.
             List<FaithManager.CureCandidate> cands = manager.cureCandidates(p);
             if (cands.isEmpty())
-                i.setItem(22, item(Material.PAPER, "§7No vampires near you",
-                        "§7Vampire players and citizens within 32 blocks appear here."));
+                i.setItem(22, item(Material.PAPER, "§7No vampires or werewolves near you",
+                        "§7Vampire and werewolf players and citizens within 32 blocks appear here."));
             int slot = 0;
             for (FaithManager.CureCandidate c : pageSlice(cands, p, "CURE", 45)) {
                 boolean isPlayer = "PLAYER".equals(c.kind());
@@ -625,7 +625,9 @@ public final class FaithHub implements Listener {
                 // no longer fires from this panel.
                 FaithManager.CureQuote q = cureQuoteFor(p, c);
                 List<String> lore = new ArrayList<>();
-                lore.add("§7" + c.kind() + (c.race() == null || c.race().isEmpty() ? "" : " · race: " + c.race()));
+                lore.add("§7" + c.kind() + (q != null && q.subrace() != null && !q.subrace().isEmpty()
+                        ? " · " + com.argutus.faith.logic.CureMath.subraceDisplay(q.subrace()) : "")
+                        + (c.race() == null || c.race().isEmpty() ? "" : " · race: " + c.race()));
                 if (q == null) lore.add("§cCannot be quoted — no longer available");
                 else if (q.refusal() != null) lore.add("§cCannot be cured here: " + q.refusal());
                 else {
@@ -633,7 +635,7 @@ public final class FaithHub implements Listener {
                             ? " — paid by YOU, the officiant (citizens hold no coin)"
                             : " — paid by the patient"));
                     lore.add("§7At the " + q.templeTier() + " of " + q.faithName()
-                            + " (this vampirism requires a " + q.requiredTier() + ")");
+                            + " (this " + com.argutus.faith.logic.CureMath.conditionDisplay(q.subrace()) + " requires a " + q.requiredTier() + ")");
                     lore.add("§aClick: review the rite & confirm");
                 }
                 i.setItem(slot, item(isPlayer ? Material.PLAYER_HEAD : Material.VILLAGER_SPAWN_EGG,
@@ -698,7 +700,7 @@ public final class FaithHub implements Listener {
         }
         List<String> lore = new ArrayList<>();
         lore.add("§7At the " + q.templeTier() + " of " + q.faithName());
-        lore.add("§7This vampirism requires a " + q.requiredTier() + " rite");
+        lore.add("§7This " + com.argutus.faith.logic.CureMath.conditionDisplay(q.subrace()) + " requires a " + q.requiredTier() + " rite");
         lore.add("§eOffering: " + money(q.amount()) + (q.officiantPays()
                 ? " — paid by YOU, the officiant (citizens hold no coin)"
                 : " — paid by " + c.displayName() + ", the patient"));

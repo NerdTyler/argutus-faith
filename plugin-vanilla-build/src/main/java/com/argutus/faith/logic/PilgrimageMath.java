@@ -93,7 +93,7 @@ public final class PilgrimageMath {
 
     // ------------------------------------------------------------ confirmation + R49 relapse (§F13.7)
 
-    public enum CureState { NONE, UNCONFIRMED, CONFIRMED, LAPSED, VAMPIRE_AGAIN }
+    public enum CureState { NONE, UNCONFIRMED, CONFIRMED, LAPSED, VAMPIRE_AGAIN, WEREWOLF_AGAIN } // 1.2.18: WEREWOLF_AGAIN appended LAST — pre-1.2.18 ordinals (NONE=0..VAMPIRE_AGAIN=4) unchanged; the cross-plugin seam is the String name, never the ordinal
 
     /** The R49 deadline: the provisional cure expires deadlineDays after the cure rite. */
     public static boolean deadlinePassed(long cureAt, long now, long deadlineDays) {

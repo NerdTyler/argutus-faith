@@ -10,7 +10,7 @@ import java.util.logging.Logger;
 
 /**
  * Reflective hook into ArgutusRaces (softdepend), house pattern — used
- * ONLY for the vampire CURE RITE. Resolution is defensive: the plugin
+ * for the CURE RITE. Resolution is defensive: the plugin
  * main class exposes getRaceManager() -> RaceManager with
  * isVampire(UUID) / vampireSinceMillis(UUID) / cureVampire(UUID) /
  * noteFailedCure(UUID). Any failure (plugin absent, manager missing,
@@ -34,6 +34,17 @@ public final class RacesHook implements RetryableHook {
     // bestowVampire -> bestowal is OFF (console note) with the cure
     // gates and everything else unaffected.
     private Method hasHistoryMethod, hasRaceMethod, bestowMethod, lineageTurningMethod, raceNameMethod;
+    // 1.2.18 WEREWOLF cure parity — additive generic-subrace seams, EACH
+    // resolved in its own try/catch and degrading alone (the §F14 pattern):
+    // getSubrace(UUID) already exists on shipped Races (returns its Subrace
+    // enum; String.valueOf gives VAMPIRE / WEREWOLF) and is the primary
+    // eligibility read. The werewolf-specific and generic cure/since/restore
+    // seams are OPTIONAL: a Races build without them still cures vampires
+    // through the legacy seams, and a werewolf cure on such a build fails
+    // clean (refund + refusal) rather than stripping the wrong thing.
+    private Method getSubraceMethod, subraceSinceMethod, cureSubraceMethod;
+    private Method isWerewolfMethod, werewolfSinceMethod, cureWerewolfMethod, restoreWerewolfMethod, restoreSubraceMethod;
+    private boolean werewolfSeamAbsenceNoted;
     private boolean bestowAbsenceNoted;
 
     public RacesHook(Logger logger) { this.logger = logger; }
@@ -103,6 +114,28 @@ public final class RacesHook implements RetryableHook {
             catch (NoSuchMethodException ignored) { lineageTurningMethod = null; }
             try { raceNameMethod = mc.getMethod("raceName", UUID.class); }
             catch (NoSuchMethodException ignored) { raceNameMethod = null; }
+            // 1.2.18 generic-subrace seams — additive only, own try/catch each.
+            try { getSubraceMethod = mc.getMethod("getSubrace", UUID.class); }
+            catch (NoSuchMethodException ignored) { getSubraceMethod = null; }
+            try { subraceSinceMethod = mc.getMethod("subraceSinceMillis", UUID.class); }
+            catch (NoSuchMethodException ignored) { subraceSinceMethod = null; }
+            try { cureSubraceMethod = mc.getMethod("cureSubrace", UUID.class); }
+            catch (NoSuchMethodException ignored) { cureSubraceMethod = null; }
+            try { isWerewolfMethod = mc.getMethod("isWerewolf", UUID.class); }
+            catch (NoSuchMethodException ignored) { isWerewolfMethod = null; }
+            try { werewolfSinceMethod = mc.getMethod("werewolfSinceMillis", UUID.class); }
+            catch (NoSuchMethodException ignored) { werewolfSinceMethod = null; }
+            try { cureWerewolfMethod = mc.getMethod("cureWerewolf", UUID.class); }
+            catch (NoSuchMethodException ignored) { cureWerewolfMethod = null; }
+            try { restoreWerewolfMethod = mc.getMethod("restoreWerewolf", UUID.class); }
+            catch (NoSuchMethodException ignored) { restoreWerewolfMethod = null; }
+            try { restoreSubraceMethod = mc.getMethod("restoreSubrace", UUID.class, String.class); }
+            catch (NoSuchMethodException ignored) { restoreSubraceMethod = null; }
+            if (getSubraceMethod != null && cureWerewolfMethod == null && cureSubraceMethod == null && !werewolfSeamAbsenceNoted) {
+                werewolfSeamAbsenceNoted = true;
+                logger.info("ArgutusRaces exposes getSubrace but no cureWerewolf(UUID)/cureSubrace(UUID) - WEREWOLF cures will "
+                        + "refuse clean (offering refunded) until the Races cure seam lands; vampire cures are unaffected.");
+            }
             if (bestowMethod == null && !bestowAbsenceNoted) {
                 bestowAbsenceNoted = true;
                 logger.info("ArgutusRaces does not expose bestowVampire(UUID, UUID) - BESTOWAL is OFF "
@@ -110,7 +143,7 @@ public final class RacesHook implements RetryableHook {
             }
             ok = true;
             resolved = true;
-            logger.info("ArgutusRaces hooked - vampire cure rite live.");
+            logger.info("ArgutusRaces hooked - cure rite live (vampire + werewolf, 1.2.18).");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             // MED-6c: an exception while Races is still enabling is
@@ -247,6 +280,133 @@ public final class RacesHook implements RetryableHook {
             Object r = raceNameMethod.invoke(raceManager, uuid);
             return r == null ? "" : String.valueOf(r);
         } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
+    }
+
+    // ------------------------------------------------------------ 1.2.18: curable-subrace API
+
+    /**
+     * The player's curable subrace as Races reports it: "VAMPIRE",
+     * "WEREWOLF", or "" (none / unreadable). Primary read is the
+     * shipped getSubrace(UUID) seam (its Subrace enum name); the
+     * legacy isVampire and the optional isWerewolf seams are the
+     * fallbacks, in that order — a Races build predating getSubrace
+     * still reports vampires exactly as before.
+     */
+    public String curableSubraceOf(UUID uuid) {
+        if (!resolve() || uuid == null) return "";
+        if (getSubraceMethod != null) {
+            try {
+                Object r = getSubraceMethod.invoke(raceManager, uuid);
+                String n = com.argutus.faith.logic.CureMath.normalizeSubrace(r == null ? null : String.valueOf(r));
+                if (!n.isEmpty()) return n;
+                // An explicit non-curable read from the primary seam is authoritative
+                // only when the enum read succeeded; fall through to the legacy
+                // checks so a null subrace + legacy vampire flag can never disagree.
+                if (r != null) return "";
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        if (isVampire(uuid)) return com.argutus.faith.logic.CureMath.VAMPIRE;
+        if (isWerewolfMethod != null) {
+            try {
+                Object r = isWerewolfMethod.invoke(raceManager, uuid);
+                if (r instanceof Boolean b && b) return com.argutus.faith.logic.CureMath.WEREWOLF;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        return "";
+    }
+
+    /** Cure eligibility (1.2.18): the player carries EITHER curable subrace. */
+    public boolean carriesCurableSubrace(UUID uuid) { return !curableSubraceOf(uuid).isEmpty(); }
+
+    public boolean isWerewolf(UUID uuid) {
+        return com.argutus.faith.logic.CureMath.WEREWOLF.equals(curableSubraceOf(uuid));
+    }
+
+    /**
+     * Epoch millis the player took on the given curable subrace; 0 when
+     * unknown / not carried / unreadable. Generic seam first, then the
+     * per-subrace seam (vampireSinceMillis / werewolfSinceMillis). A
+     * werewolf on a Races build without a since seam reads 0 — the
+     * manager's standing rule treats an unknown onset as ancient
+     * (CATHEDRAL tier), exactly as it always has for vampires.
+     */
+    public long curableSubraceSinceMillis(UUID uuid, String subrace) {
+        if (!resolve() || uuid == null) return 0;
+        if (subraceSinceMethod != null) {
+            try {
+                Object r = subraceSinceMethod.invoke(raceManager, uuid);
+                if (r instanceof Number n) return n.longValue();
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        if (com.argutus.faith.logic.CureMath.WEREWOLF.equals(subrace)) {
+            if (werewolfSinceMethod == null) return 0;
+            try {
+                Object r = werewolfSinceMethod.invoke(raceManager, uuid);
+                return r instanceof Number n ? n.longValue() : 0;
+            } catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+        }
+        return vampireSinceMillis(uuid);
+    }
+
+    /**
+     * Strip the player's curable subrace, reverting them to their base
+     * race — the 1.2.18 generalization of cureVampire. Generic
+     * cureSubrace(UUID) seam first; then the per-subrace seam
+     * (cureVampire for VAMPIRE, cureWerewolf for WEREWOLF). False when
+     * the target carries no curable subrace, the needed seam is absent,
+     * or the call failed — the manager refunds and reports the rite
+     * could not lift the curse.
+     */
+    public boolean cureCurableSubrace(UUID uuid) {
+        String subrace = curableSubraceOf(uuid);
+        if (subrace.isEmpty()) return false;
+        if (cureSubraceMethod != null) {
+            try {
+                Object r = cureSubraceMethod.invoke(raceManager, uuid);
+                return r instanceof Boolean b && b;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        if (com.argutus.faith.logic.CureMath.VAMPIRE.equals(subrace)) return cureVampire(uuid);
+        if (cureWerewolfMethod == null) return false;
+        try {
+            Object r = cureWerewolfMethod.invoke(raceManager, uuid);
+            return r instanceof Boolean b && b;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** True when the Races build can restore the given subrace after a FULL RELAPSE (generic or per-subrace seam). */
+    public boolean relapseRestoreSupportedFor(String subrace) {
+        if (!resolve()) return false;
+        if (restoreSubraceMethod != null) return true;
+        return com.argutus.faith.logic.CureMath.WEREWOLF.equals(
+                com.argutus.faith.logic.CureMath.normalizeSubrace(subrace))
+                ? restoreWerewolfMethod != null : restoreVampireMethod != null;
+    }
+
+    /**
+     * FULL RELAPSE restore for the subrace that was cured (1.2.18):
+     * generic restoreSubrace(UUID, String) first, then restoreWerewolf
+     * / restoreVampire per subrace. False when the seam is absent —
+     * the caller records the relapse as landed-pending, exactly as a
+     * vampire relapse on a seam-less build always has.
+     */
+    public boolean restoreCurableSubrace(UUID uuid, String subrace) {
+        if (!resolve() || uuid == null) return false;
+        String n = com.argutus.faith.logic.CureMath.normalizeSubrace(subrace);
+        if (restoreSubraceMethod != null) {
+            try {
+                Object r = restoreSubraceMethod.invoke(raceManager, uuid, n);
+                return !(r instanceof Boolean b) || b;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        if (com.argutus.faith.logic.CureMath.WEREWOLF.equals(n)) {
+            if (restoreWerewolfMethod == null) return false;
+            try {
+                Object r = restoreWerewolfMethod.invoke(raceManager, uuid);
+                return !(r instanceof Boolean b) || b;
+            } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+        }
+        return restoreVampire(uuid);
     }
 
     /** Optional push of the blessing state to a Races-side cache. No-op when unsupported. */

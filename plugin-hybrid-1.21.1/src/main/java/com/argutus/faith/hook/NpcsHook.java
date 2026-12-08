@@ -50,6 +50,11 @@ public final class NpcsHook implements RetryableHook {
         public boolean alive() { return com.argutus.faith.logic.ParityRules.citizenAlive(state); }
         public boolean priest() { return "PRIEST".equalsIgnoreCase(role); }
         public boolean vampire() { return subrace != null && subrace.toLowerCase().contains("vampir"); }
+        public boolean werewolf() { return com.argutus.faith.logic.CureMath.WEREWOLF.equals(curableSubrace()); }
+        /** 1.2.18: the citizen's curable subrace ("" | VAMPIRE | WEREWOLF) — the cure rite's eligibility read. */
+        public String curableSubrace() { return com.argutus.faith.logic.CureMath.normalizeSubrace(subrace); }
+        /** 1.2.18: cure eligibility — the citizen carries EITHER curable subrace. */
+        public boolean carriesCurableSubrace() { return !curableSubrace().isEmpty(); }
     }
 
     private final Logger logger;

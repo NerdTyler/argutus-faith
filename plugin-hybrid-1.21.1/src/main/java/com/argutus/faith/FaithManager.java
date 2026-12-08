@@ -1459,7 +1459,7 @@ public final class FaithManager {
         List<String> out = new ArrayList<>();
         if (t == null || religion(t.religionId()) == null) return out;
         out.add("Rites: " + switch (cureStanding(t)) {
-            case CURES -> "cures vampirism";
+            case CURES -> "cures vampirism and lycanthropy";
             case BESTOWS -> "bestows vampirism";
             case SUSPENDED_LEADER -> "cures suspended — " + holderFactionLabel(t) + " is vampire-led";
             case REFUSES_FOUNDER -> "does not cure — a vampire's church";
@@ -2021,7 +2021,7 @@ public final class FaithManager {
 
     // ------------------------------------------------------------ cure rite (1.1.0)
 
-    /** A curable vampire near a viewer: an online player or an NPC citizen. */
+    /** A carrier of a curable subrace (VAMPIRE or WEREWOLF, 1.2.18) near a viewer: an online player or an NPC citizen. */
     public record CureCandidate(String displayName, String kind, UUID playerId, UUID citizenId, String race) {}
 
     private static String fmt(double v) {
@@ -2131,7 +2131,7 @@ public final class FaithManager {
         save();
     }
 
-    /** Vampire players and citizens within 32 blocks of the viewer (command / GUI listing). */
+    /** Players and citizens carrying a curable subrace (vampire or werewolf) within 32 blocks of the viewer (command / GUI listing). */
     public List<CureCandidate> cureCandidates(Player viewer) {
         List<CureCandidate> out = new ArrayList<>();
         if (viewer == null || viewer.getWorld() == null) return out;
@@ -2140,13 +2140,13 @@ public final class FaithManager {
             for (Player p : plugin.getServer().getOnlinePlayers()) {
                 if (p.getWorld() == null || !p.getWorld().equals(viewer.getWorld())) continue;
                 if (p.getLocation().distance(viewer.getLocation()) > radius) continue;
-                if (races.isVampire(p.getUniqueId()))
+                if (races.carriesCurableSubrace(p.getUniqueId()))
                     out.add(new CureCandidate(p.getName(), "PLAYER", p.getUniqueId(), null, ""));
             }
         }
         if (npcs.available()) {
             for (NpcsHook.CitizenInfo c : npcs.citizens()) {
-                if (!c.alive() || !c.vampire()) continue;
+                if (!c.alive() || !c.carriesCurableSubrace()) continue;
                 Location cl = npcs.citizenLocation(c.id());
                 if (cl == null || cl.getWorld() == null || !cl.getWorld().equals(viewer.getWorld())) continue;
                 if (cl.distance(viewer.getLocation()) > radius) continue;
@@ -2158,11 +2158,14 @@ public final class FaithManager {
     }
 
     /**
-     * The vampire CURE RITE for a player patient, performed by the
-     * officiant at the nearest registered temple. Returns a
-     * player-facing result ("FAILED: ..." on any refusal/failure).
-     * The PATIENT pays the offering; on a CATHEDRAL rite failure the
-     * offering is consumed and ArgutusRaces softens the sunlight.
+     * The CURE RITE for a player patient (1.2.18: EITHER curable
+     * subrace — vampire or werewolf — the rite strips whichever the
+     * patient carries and reverts them to their base race),
+     * performed by the officiant at the nearest registered temple.
+     * Returns a player-facing result ("FAILED: ..." on any
+     * refusal/failure). The PATIENT pays the offering; on a
+     * CATHEDRAL rite failure the offering is consumed and
+     * ArgutusRaces softens the sunlight.
      */
     public String performCure(Player officiant, Player patient) {
         if (officiant == null || patient == null) return "FAILED: an officiant and a patient are required.";
@@ -2174,16 +2177,18 @@ public final class FaithManager {
                 + " — the rite must be performed at a temple (within " + (int) radius + " blocks).";
         String offRefusal = officiantTempleRefusal(officiant, radius);
         if (offRefusal != null) return offRefusal;
-        if (!races.isVampire(patient.getUniqueId()))
-            return "FAILED: " + patient.getName() + " is not a vampire.";
+        String subrace = races.curableSubraceOf(patient.getUniqueId());
+        if (subrace.isEmpty())
+            return "FAILED: " + patient.getName() + " carries no curable subrace — they are not a vampire or a werewolf.";
+        String condition = CureMath.conditionDisplay(subrace);
         long now = System.currentTimeMillis();
-        long since = races.vampireSinceMillis(patient.getUniqueId());
+        long since = races.curableSubraceSinceMillis(patient.getUniqueId(), subrace);
         long age = since > 0 ? now - since : now; // unknown onset reads as ancient (CATHEDRAL)
         String required = CureMath.tierForAge(age,
                 cfg().getLong("cure.fresh-days", 1) * 86_400_000L,
                 cfg().getLong("cure.established-days", 30) * 86_400_000L);
         if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
-            return "FAILED: this vampirism is too old — it requires a " + required
+            return "FAILED: this " + condition + " is too old — it requires a " + required
                     + " (this is a " + temple.tier() + ").";
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
@@ -2194,7 +2199,7 @@ public final class FaithManager {
         if (standing == VampireChurchMath.RiteStanding.BESTOWS) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName() + " reason=FOUNDER_VAMPIRE");
             save();
-            return "FAILED: " + rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
+            return "FAILED: " + rel.name() + " will not cure " + condition + " — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
         }
         if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName() + " reason=LEADER_VAMPIRE");
@@ -2207,7 +2212,7 @@ public final class FaithManager {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " patient=" + patient.getName()
                     + " (faith will not cure; the asking was reported)");
             save();
-            return "FAILED: " + rel.name() + " will not cure vampirism — its tenets embrace death and undeath."
+            return "FAILED: " + rel.name() + " will not cure " + condition + " — its tenets embrace death and undeath."
                     + " Its priests may report that you asked.";
         }
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
@@ -2228,7 +2233,7 @@ public final class FaithManager {
             return "FAILED: the rite fails — but the sun feels weaker on your skin, for a time."
                     + " The offering of " + fmt(amount) + " was consumed.";
         }
-        if (!races.cureVampire(patient.getUniqueId())) {
+        if (!races.cureCurableSubrace(patient.getUniqueId())) {
             if (amount > 0) vault.deposit(patient.getUniqueId(), amount); // refund — the curse would not lift
             return "FAILED: the rite could not lift the curse — the offering was returned.";
         }
@@ -2237,15 +2242,15 @@ public final class FaithManager {
         // §F13.7 (R49): the cure is PROVISIONAL — CURED-UNCONFIRMED until the
         // confirmation pilgrimage is walked inside the deadline.
         markCuredUnconfirmed(PilgrimState.playerKey(patient.getUniqueId()), patient.getName(),
-                rel.id(), temple.tier() + " of " + rel.name(), now);
-        data.addEvent(now + "|CURE faith=" + rel.id() + " patient=" + patient.getName()
+                rel.id(), temple.tier() + " of " + rel.name(), now, subrace);
+        data.addEvent(now + "|CURE faith=" + rel.id() + " patient=" + patient.getName() + " subrace=" + subrace
                 + " tier=" + required + " offering=" + fmt(amount) + " (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
         save();
-        return "The rite is complete — " + patient.getName() + " is cured of vampirism at the "
+        return "The rite is complete — " + patient.getName() + " is cured of " + condition + " at the "
                 + temple.tier() + " of " + rel.name() + ". Offering: " + fmt(amount) + "." + depositNote
                 + " §6The cure is PROVISIONAL: walk the confirmation pilgrimage to a holy site of "
                 + rel.name() + " within " + cfg().getLong("pilgrimage.confirmation-deadline-days", 30)
-                + " days, or the vampirism returns — in stages (§F13.7).";
+                + " days, or the " + condition + " returns — in stages (§F13.7).";
     }
 
     /**
@@ -2267,7 +2272,10 @@ public final class FaithManager {
     }
 
     /**
-     * The cure rite for an NPC citizen patient. Design choices (1.1.0):
+     * The cure rite for an NPC citizen patient (1.2.18: EITHER curable
+     * subrace — the citizen record's subrace field names it, and
+     * clearing that field strips whichever curse it carried).
+     * Design choices (1.1.0):
      * citizens have no recorded vampire-onset, so they are treated as
      * ESTABLISHED — a TEMPLE-tier rite is always required — and there is
      * NO failure roll for citizens. Citizens have no Vault account, so
@@ -2283,8 +2291,10 @@ public final class FaithManager {
         String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
         String aliveRefusal = citizenAliveRefusal(citizen, cname); // PD-1: the dead/quit cannot be cured (both legs)
         if (aliveRefusal != null) return aliveRefusal;
-        if (!citizen.vampire())
-            return "FAILED: " + cname + " is not a vampire (or the citizen record carries no subrace).";
+        String subrace = citizen.curableSubrace();
+        if (subrace.isEmpty())
+            return "FAILED: " + cname + " is not a vampire or a werewolf (or the citizen record carries no subrace).";
+        String condition = CureMath.conditionDisplay(subrace);
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Location patientLoc = npcs.citizenLocation(citizenId);
         if (patientLoc == null) patientLoc = officiant.getLocation(); // unlocated citizen: the officiant's temple stands in
@@ -2295,7 +2305,7 @@ public final class FaithManager {
         if (offRefusal != null) return offRefusal;
         String required = CureMath.TEMPLE; // citizens: established age, TEMPLE tier (see javadoc)
         if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
-            return "FAILED: a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").";
+            return "FAILED: a citizen's " + condition + " requires a " + required + " (this is a " + temple.tier() + ").";
         Religion rel = religion(temple.religionId());
         if (rel == null) return "FAILED: this temple's faith is unknown.";
         long now = System.currentTimeMillis();
@@ -2304,7 +2314,7 @@ public final class FaithManager {
         if (standing == VampireChurchMath.RiteStanding.BESTOWS) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname + " reason=FOUNDER_VAMPIRE");
             save();
-            return "FAILED: " + rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
+            return "FAILED: " + rel.name() + " will not cure " + condition + " — it is a vampire's church, founded by one of the blood. Its rite runs the other way.";
         }
         if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER) {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname + " reason=LEADER_VAMPIRE");
@@ -2317,7 +2327,7 @@ public final class FaithManager {
             data.addEvent(now + "|CURE_REFUSED faith=" + rel.id() + " citizen=" + cname
                     + " (faith will not cure; the asking was reported)");
             save();
-            return "FAILED: " + rel.name() + " will not cure vampirism — its tenets embrace death and undeath."
+            return "FAILED: " + rel.name() + " will not cure " + condition + " — its tenets embrace death and undeath."
                     + " Its priests may report that you asked.";
         }
         // Citizen willingness: a citizen of an UNDEATH/DEATH faith refuses the rite.
@@ -2344,14 +2354,14 @@ public final class FaithManager {
         // 1.1.0 instant adoption for faithless citizens — the step IS the road.
         addCureDriftStep(citizenId, temple.religionId(), 50.0);
         markCuredUnconfirmed(PilgrimState.citizenKey(citizenId), cname,
-                rel.id(), temple.tier() + " of " + rel.name(), now);
+                rel.id(), temple.tier() + " of " + rel.name(), now, subrace);
         String depositNote = depositOffering(temple, amount);
         grantCurePrestige(temple, citizenId, now);
-        data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
+        data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname + " subrace=" + subrace
                 + " tier=" + required + " offering=" + fmt(amount) + " paid-by-officiant"
                 + " (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
         save();
-        return "The rite is complete — " + cname + " is cured of vampirism at the " + temple.tier()
+        return "The rite is complete — " + cname + " is cured of " + condition + " at the " + temple.tier()
                 + " of " + rel.name() + ". Offering: " + fmt(amount) + " (paid by you, the officiant — citizens hold no coin)."
                 + depositNote + " The cure is PROVISIONAL until the confirmation pilgrimage is walked (§F13.7).";
     }
@@ -2369,8 +2379,13 @@ public final class FaithManager {
 
     /** A cure quote: refusal (null when performable), the exact offering, the rite's shape, and who pays. */
     public record CureQuote(String refusal, double amount, String requiredTier, String templeTier,
-                            String faithName, boolean officiantPays) {
-        static CureQuote refused(String why) { return new CureQuote(why, 0, "", "", "", false); }
+                            String faithName, boolean officiantPays, String subrace) {
+        static CureQuote refused(String why) { return new CureQuote(why, 0, "", "", "", false, ""); }
+        /** 1.2.18 convenience for pre-1.2.18 callers/tests: a quote with no named subrace. */
+        public CureQuote(String refusal, double amount, String requiredTier, String templeTier,
+                         String faithName, boolean officiantPays) {
+            this(refusal, amount, requiredTier, templeTier, faithName, officiantPays, "");
+        }
     }
 
     /** Quote for curing a PLAYER patient (the patient pays), mirroring performCure's pre-charge gates. */
@@ -2383,35 +2398,37 @@ public final class FaithManager {
                 + " — the rite must be performed at a temple (within " + (int) radius + " blocks).");
         String offRefusal = officiantTempleRefusal(officiant, radius);
         if (offRefusal != null) return CureQuote.refused(offRefusal.replaceFirst("^FAILED: ", ""));
-        if (!races.isVampire(patient.getUniqueId()))
-            return CureQuote.refused(patient.getName() + " is not a vampire.");
+        String subrace = races.curableSubraceOf(patient.getUniqueId());
+        if (subrace.isEmpty())
+            return CureQuote.refused(patient.getName() + " carries no curable subrace — they are not a vampire or a werewolf.");
+        String condition = CureMath.conditionDisplay(subrace);
         long now = System.currentTimeMillis();
-        long since = races.vampireSinceMillis(patient.getUniqueId());
+        long since = races.curableSubraceSinceMillis(patient.getUniqueId(), subrace);
         long age = since > 0 ? now - since : now;
         String required = CureMath.tierForAge(age,
                 cfg().getLong("cure.fresh-days", 1) * 86_400_000L,
                 cfg().getLong("cure.established-days", 30) * 86_400_000L);
         if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
-            return CureQuote.refused("this vampirism is too old — it requires a " + required
+            return CureQuote.refused("this " + condition + " is too old — it requires a " + required
                     + " (this is a " + temple.tier() + ").");
         Religion rel = religion(temple.religionId());
         if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
         // §F14.1: the quote reads the same standing the rite runs.
         VampireChurchMath.RiteStanding standing = cureStanding(temple);
         if (standing == VampireChurchMath.RiteStanding.BESTOWS)
-            return CureQuote.refused(rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
+            return CureQuote.refused(rel.name() + " will not cure " + condition + " — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
         if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER)
             return CureQuote.refused("The churches of " + holderFactionLabel(temple) + " do not cure while "
                     + holderLeaderName(temple) + "'s kind rules them.");
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE)
-            return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
+            return CureQuote.refused(rel.name() + " will not cure " + condition + " — its tenets embrace death and undeath.");
         if (!priestPresent(officiant, temple, NpcsHook.parseLocRef(temple.locRef()), radius))
             return CureQuote.refused("no priest of this faith is present — the officiant's faction must hold "
                     + rel.name() + " as its state faith, or a priest citizen of the faith must attend.");
         double amount = CureMath.cost(baseCureCost(required), posture,
                 cfg().getDouble("cure.mission-multiplier", 0.5));
-        return new CureQuote(null, amount, required, temple.tier(), rel.name(), false);
+        return new CureQuote(null, amount, required, temple.tier(), rel.name(), false, subrace);
     }
 
     /** Quote for curing a CITIZEN patient (the officiant pays), mirroring performCureOnCitizen's pre-charge gates. */
@@ -2423,8 +2440,10 @@ public final class FaithManager {
         String cname = citizen.name() == null || citizen.name().isEmpty() ? citizenId.toString() : citizen.name();
         String aliveRefusal = citizenAliveRefusal(citizen, cname);
         if (aliveRefusal != null) return CureQuote.refused(aliveRefusal.replaceFirst("^FAILED: ", ""));
-        if (!citizen.vampire())
-            return CureQuote.refused(cname + " is not a vampire (or the citizen record carries no subrace).");
+        String subrace = citizen.curableSubrace();
+        if (subrace.isEmpty())
+            return CureQuote.refused(cname + " is not a vampire or a werewolf (or the citizen record carries no subrace).");
+        String condition = CureMath.conditionDisplay(subrace);
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Location patientLoc = npcs.citizenLocation(citizenId);
         if (patientLoc == null) patientLoc = officiant.getLocation();
@@ -2435,19 +2454,19 @@ public final class FaithManager {
         if (offRefusal != null) return CureQuote.refused(offRefusal.replaceFirst("^FAILED: ", ""));
         String required = CureMath.TEMPLE; // citizens: established age, TEMPLE tier (as performCureOnCitizen)
         if (CureMath.tierRank(temple.tier()) < CureMath.tierRank(required))
-            return CureQuote.refused("a citizen's vampirism requires a " + required + " (this is a " + temple.tier() + ").");
+            return CureQuote.refused("a citizen's " + condition + " requires a " + required + " (this is a " + temple.tier() + ").");
         Religion rel = religion(temple.religionId());
         if (rel == null) return CureQuote.refused("this temple's faith is unknown.");
         // §F14.1: the quote reads the same standing the rite runs.
         VampireChurchMath.RiteStanding standing = cureStanding(temple);
         if (standing == VampireChurchMath.RiteStanding.BESTOWS)
-            return CureQuote.refused(rel.name() + " will not cure vampirism — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
+            return CureQuote.refused(rel.name() + " will not cure " + condition + " — it is a vampire's church, founded by one of the blood. Its rite runs the other way.");
         if (standing == VampireChurchMath.RiteStanding.SUSPENDED_LEADER)
             return CureQuote.refused("The churches of " + holderFactionLabel(temple) + " do not cure while "
                     + holderLeaderName(temple) + "'s kind rules them.");
         CureMath.Posture posture = CureMath.posture(rel.tenets());
         if (posture == CureMath.Posture.REFUSE)
-            return CureQuote.refused(rel.name() + " will not cure vampirism — its tenets embrace death and undeath.");
+            return CureQuote.refused(rel.name() + " will not cure " + condition + " — its tenets embrace death and undeath.");
         String ownFaith = faithOfNpc(citizenId);
         Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
         if (ownRel != null && CureMath.posture(ownRel.tenets()) == CureMath.Posture.REFUSE)
@@ -2457,7 +2476,7 @@ public final class FaithManager {
                     + rel.name() + " as its state faith, or a priest citizen of the faith must attend.");
         double amount = CureMath.cost(baseCureCost(required), posture,
                 cfg().getDouble("cure.mission-multiplier", 0.5));
-        return new CureQuote(null, amount, required, temple.tier(), rel.name(), true);
+        return new CureQuote(null, amount, required, temple.tier(), rel.name(), true, subrace);
     }
 
     // ------------------------------------------------------------ affiliation (§F6)
@@ -3102,10 +3121,11 @@ public final class FaithManager {
 
     // ------------------------------------------------------------ cure confirmation + R49 relapse (§F13.7)
 
-    /** Set by BOTH cure rites on success: the cure is PROVISIONAL from this instant. */
-    private void markCuredUnconfirmed(String key, String displayName, String cureFaith, String templeName, long now) {
+    /** Set by BOTH cure rites on success: the cure is PROVISIONAL from this instant. 1.2.18: the cured subrace is stamped on the record — the relapse restores THAT subrace. */
+    private void markCuredUnconfirmed(String key, String displayName, String cureFaith, String templeName, long now, String curedSubrace) {
         PilgrimState st = data.pilgrimOrCreate(key);
         st.setDisplayName(displayName);
+        st.setCuredSubrace(CureMath.normalizeSubrace(curedSubrace));
         st.setCureState("UNCONFIRMED"); st.setCureFaith(cureFaith); st.setCureTempleName(templeName);
         st.setCureSiteName(""); st.setCureAt(now);
         st.setRelapseStage(0); st.setRelapseToldStage(0); st.setConfirmationLapsed(false);
@@ -3134,9 +3154,26 @@ public final class FaithManager {
     }
 
     /**
+     * 1.2.18: WHICH curable subrace a player's cure lifted ("" when no
+     * cure is recorded): VAMPIRE | WEREWOLF. A cured record stamped
+     * before 1.2.18 carries no stamp and reads VAMPIRE — every cure
+     * before 1.2.18 was a vampire cure. Additive seam for Races (its
+     * relapse traits key on the subrace that is returning).
+     */
+    public String curedSubraceOf(UUID playerId) {
+        PilgrimState st = playerId == null ? null : pilgrimState(PilgrimState.playerKey(playerId));
+        if (st == null || "NONE".equals(st.cureState())) return "";
+        String n = CureMath.normalizeSubrace(st.curedSubrace());
+        return n.isEmpty() ? CureMath.VAMPIRE : n;
+    }
+
+    /**
      * The R49 staged relapse, on the daily cycle: deadline → one stage
-     * per relapse-stage-days → FULL RELAPSE restores the VAMPIRE subrace
-     * (players via the Races seam; citizens via the NPCs subrace field).
+     * per relapse-stage-days → FULL RELAPSE restores the subrace that
+     * was cured (VAMPIRE before 1.2.18; VAMPIRE or WEREWOLF since —
+     * the record's cured-subrace stamp decides, blank = VAMPIRE) and
+     * lands in the matching *_AGAIN state (players via the Races
+     * seam; citizens via the NPCs subrace field).
      * Each stage is recorded and TOLD to the person.
      */
     private void relapseDaily(long now) {
@@ -3150,21 +3187,24 @@ public final class FaithManager {
             st.setRelapseStage(stage);
             String stageName = PilgrimageMath.relapseStageName(stage);
             data.addEvent(now + "|RELAPSE_STAGE pilgrim=" + st.displayName() + " stage=" + stage + " " + stageName + " (§F13.7 R49)");
+            String curedSubrace = CureMath.normalizeSubrace(st.curedSubrace());
+            if (curedSubrace.isEmpty()) curedSubrace = CureMath.VAMPIRE; // pre-1.2.18 record: every cure was a vampire cure
+            String condition = CureMath.conditionDisplay(curedSubrace);
             tellPilgrim(st, "§c[Faith] The unconfirmed cure fails further: " + stageName
                     + " (stage " + stage + " of " + maxStages + "). "
                     + (stage < maxStages ? "The road is still there — complete the confirmation pilgrimage and the cure re-seals."
-                                         : "The vampirism has returned in full. Only a fresh cure starts over."));
+                                         : "The " + condition + " has returned in full. Only a fresh cure starts over."));
             st.setRelapseToldStage(stage);
             if (stage >= maxStages) {
-                st.setCureState("VAMPIRE_AGAIN");
+                st.setCureState(CureMath.relapseStateFor(curedSubrace));
                 UUID id = st.personId();
                 if (id != null && st.citizen()) {
-                    if (npcs.available()) npcs.setCitizenSubrace(id, "VAMPIRE");
+                    if (npcs.available()) npcs.setCitizenSubrace(id, curedSubrace);
                 } else if (id != null) {
-                    boolean restored = races.restoreVampire(id);
+                    boolean restored = races.restoreCurableSubrace(id, curedSubrace);
                     if (!restored) plugin.getLogger().warning("FULL RELAPSE for " + st.displayName()
-                            + ": ArgutusRaces does not expose restoreVampire(UUID) — the subrace restore is pending the Races seam (§F13.7).");
-                    data.addEvent(now + "|FULL_RELAPSE pilgrim=" + st.displayName() + " racesRestore=" + restored);
+                            + ": ArgutusRaces does not expose a restore seam for " + curedSubrace + " — the subrace restore is pending the Races seam (§F13.7).");
+                    data.addEvent(now + "|FULL_RELAPSE pilgrim=" + st.displayName() + " subrace=" + curedSubrace + " racesRestore=" + restored);
                 }
             }
         }
@@ -3401,7 +3441,7 @@ public final class FaithManager {
         }
         if (npcs.available()) {
             for (NpcsHook.CitizenInfo c : npcs.citizens()) {
-                if (!c.alive() || c.vampire()) continue;
+                if (!c.alive() || c.carriesCurableSubrace()) continue; // 1.2.18: a werewolf citizen is no bestowal candidate either — one subrace slot
                 Location cl = npcs.citizenLocation(c.id());
                 if (cl == null || cl.getWorld() == null || !cl.getWorld().equals(viewer.getWorld())) continue;
                 if (cl.distance(viewer.getLocation()) > radius) continue;
@@ -3444,6 +3484,8 @@ public final class FaithManager {
             return "FAILED: only one of the blood can bestow — the officiant must be a vampire, standing as sire. A mortal priest of the faith can witness, but has no blood to give.";
         if (races.isVampire(recipient.getUniqueId()))
             return "FAILED: " + recipient.getName() + " is already a vampire.";
+        if (races.isWerewolf(recipient.getUniqueId()))
+            return "FAILED: " + recipient.getName() + " already carries the Werewolf subrace — the gift cannot take while another curse rides (cure it first).";
         Boolean hasRace = races.hasRace(recipient.getUniqueId());
         if (Boolean.FALSE.equals(hasRace))
             return "FAILED: " + recipient.getName() + " carries no base race — there is nothing for the gift to take root in.";
@@ -3553,6 +3595,7 @@ public final class FaithManager {
         String aliveRefusal = citizenAliveRefusal(citizen, cname);
         if (aliveRefusal != null) return BestowQuote.refused(aliveRefusal.replaceFirst("^FAILED: ", ""));
         if (citizen.vampire()) return BestowQuote.refused(cname + " is already a vampire.");
+        if (citizen.werewolf()) return BestowQuote.refused(cname + " already carries the Werewolf subrace — the gift cannot take while another curse rides (cure it first).");
         if (!races.available()) return BestowQuote.refused("bestowal is unavailable — ArgutusRaces is not present (the officiant's blood cannot be read).");
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Location patientLoc = npcs.citizenLocation(citizenId);
@@ -3596,6 +3639,8 @@ public final class FaithManager {
         String aliveRefusal = citizenAliveRefusal(citizen, cname);
         if (aliveRefusal != null) return aliveRefusal;
         if (citizen.vampire()) return "FAILED: " + cname + " is already a vampire.";
+        if (citizen.werewolf()) return "FAILED: " + cname + " already carries the Werewolf subrace — the gift cannot take while another curse rides (cure it first).";
+        if (citizen.werewolf()) return "FAILED: " + cname + " already carries the Werewolf subrace — the gift cannot take while another curse rides (cure it first).";
         if (!races.available()) return "FAILED: bestowal is unavailable — ArgutusRaces is not present (the officiant's blood cannot be read).";
         double radius = cfg().getDouble("cure.temple-radius", 16);
         Location patientLoc = npcs.citizenLocation(citizenId);
@@ -3878,7 +3923,7 @@ public final class FaithManager {
                 if (!npcAtTemple(cand, templeLoc, radius)) continue;
                 String cname = cand.name() == null || cand.name().isEmpty() ? cand.id().toString() : cand.name();
                 if (mode == VampireChurchMath.NpcMode.BESTOW) {
-                    if (cand.vampire()) continue;
+                    if (cand.carriesCurableSubrace()) continue; // vampire OR werewolf: one subrace slot (1.2.18)
                     if (citizenBestowalBar(cand.id(), temple) != null) continue; // willingness / blessing / open cure state — read exactly as the player surface reads them
                     double amount = bestowalAmount();
                     if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
@@ -3894,7 +3939,7 @@ public final class FaithManager {
                     done++;
                     break; // the working priest is now on his sire cooldown — this temple's bestowals are done for the pass
                 } else {
-                    if (!cand.vampire()) continue;
+                    if (!cand.carriesCurableSubrace()) continue; // 1.2.18: NPC priests cure werewolf citizens too
                     String ownFaith = faithOfNpc(cand.id());
                     Religion ownRel = ownFaith.isEmpty() ? null : religion(ownFaith);
                     if (ownRel != null && CureMath.posture(ownRel.tenets()) == CureMath.Posture.REFUSE) continue; // the shipped citizen-cure willingness rule
@@ -3907,9 +3952,10 @@ public final class FaithManager {
                     }
                     addCureDriftStep(cand.id(), rel.id(), 50.0);
                     markCuredUnconfirmed(PilgrimState.citizenKey(cand.id()), cname,
-                            rel.id(), temple.tier() + " of " + rel.name(), now);
+                            rel.id(), temple.tier() + " of " + rel.name(), now, cand.curableSubrace());
                     grantCurePrestige(temple, cand.id(), now); // prestige keys on temple faction + patient, never the officiant
                     data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
+                            + " subrace=" + cand.curableSubrace()
                             + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName
                             + " (NPC priest) paid-by=temple-treasury (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
                     worked.add(cand.id());

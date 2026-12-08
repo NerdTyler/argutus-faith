@@ -37,8 +37,12 @@ public final class PilgrimState {
     private long inspirationUntil; private double inspirationMult = 1.0;
     private boolean protectionVoided;
     // Cure confirmation (§F13.7 / R49)
-    private String cureState = "NONE";   // NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN
+    private String cureState = "NONE";   // NONE | UNCONFIRMED | CONFIRMED | LAPSED | VAMPIRE_AGAIN | WEREWOLF_AGAIN (1.2.18)
     private String cureFaith = "", cureTempleName = "", cureSiteName = "";
+    // 1.2.18: WHICH curable subrace the cure lifted ("" | VAMPIRE | WEREWOLF) — the relapse
+    // restores THIS subrace and lands in the matching *_AGAIN state. Absent on pre-1.2.18
+    // records; a blank stamp on a cured record reads as VAMPIRE (every earlier cure was one).
+    private String curedSubrace = "";
     private long cureAt;
     private int relapseStage, relapseToldStage;
     private boolean confirmationLapsed;
@@ -80,7 +84,7 @@ public final class PilgrimState {
         m.put("inspiration-until", inspirationUntil); m.put("inspiration-mult", inspirationMult);
         m.put("protection-voided", protectionVoided);
         m.put("cure-state", cureState); m.put("cure-faith", cureFaith);
-        m.put("cure-temple", cureTempleName); m.put("cure-site", cureSiteName); m.put("cure-at", cureAt);
+        m.put("cure-temple", cureTempleName); m.put("cure-site", cureSiteName); m.put("cure-at", cureAt); m.put("cure-subrace", curedSubrace);
         m.put("relapse-stage", relapseStage); m.put("relapse-told", relapseToldStage);
         m.put("confirmation-lapsed", confirmationLapsed);
         m.put("blessing-faith", blessingFaith); m.put("blessing-until", blessingUntil);
@@ -111,7 +115,7 @@ public final class PilgrimState {
         s.protectionVoided = bool(m.get("protection-voided"));
         s.cureState = str(m.getOrDefault("cure-state", "NONE")); s.cureFaith = str(m.get("cure-faith"));
         s.cureTempleName = str(m.get("cure-temple")); s.cureSiteName = str(m.get("cure-site"));
-        s.cureAt = num(m.get("cure-at"));
+        s.cureAt = num(m.get("cure-at")); s.curedSubrace = str(m.get("cure-subrace"));
         s.relapseStage = (int) num(m.get("relapse-stage")); s.relapseToldStage = (int) num(m.get("relapse-told"));
         s.confirmationLapsed = bool(m.get("confirmation-lapsed"));
         s.blessingFaith = str(m.get("blessing-faith")); s.blessingUntil = num(m.get("blessing-until"));
@@ -162,6 +166,7 @@ public final class PilgrimState {
     public String cureTempleName() { return cureTempleName; } public void setCureTempleName(String v) { cureTempleName = v == null ? "" : v; }
     public String cureSiteName() { return cureSiteName; } public void setCureSiteName(String v) { cureSiteName = v == null ? "" : v; }
     public long cureAt() { return cureAt; } public void setCureAt(long v) { cureAt = v; }
+    public String curedSubrace() { return curedSubrace; } public void setCuredSubrace(String v) { curedSubrace = v == null ? "" : v; }
     public int relapseStage() { return relapseStage; } public void setRelapseStage(int v) { relapseStage = v; }
     public int relapseToldStage() { return relapseToldStage; } public void setRelapseToldStage(int v) { relapseToldStage = v; }
     public boolean confirmationLapsed() { return confirmationLapsed; } public void setConfirmationLapsed(boolean v) { confirmationLapsed = v; }

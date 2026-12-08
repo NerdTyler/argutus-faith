@@ -53,6 +53,19 @@ class PilgrimageCodecTest {
         assertEquals("IDLE", citizen.status());
     }
 
+    @Test void curedSubraceAndWerewolfAgainRoundTrip() {
+        // 1.2.18: the cured-subrace stamp + the WEREWOLF_AGAIN state survive the codec;
+        // a pre-1.2.18 map (no cure-subrace key) reads the stamp as blank (= VAMPIRE by the legacy rule).
+        PilgrimState s = new PilgrimState(PilgrimState.playerKey(UUID.randomUUID()));
+        s.setCureState("WEREWOLF_AGAIN"); s.setCuredSubrace("WEREWOLF"); s.setCureAt(42L);
+        PilgrimState back = PilgrimState.fromMap(s.toMap());
+        assertEquals("WEREWOLF_AGAIN", back.cureState());
+        assertEquals("WEREWOLF", back.curedSubrace());
+        java.util.Map<String, Object> legacy = new java.util.LinkedHashMap<>(s.toMap());
+        legacy.remove("cure-subrace");
+        assertEquals("", PilgrimState.fromMap(legacy).curedSubrace());
+    }
+
     @Test void templeOccupiedAndTrafficRoundTrip() {
         UUID f = UUID.randomUUID();
         Temple t = new Temple(UUID.randomUUID(), "harvest_mother", f, "world;1;64;2", "CATHEDRAL");

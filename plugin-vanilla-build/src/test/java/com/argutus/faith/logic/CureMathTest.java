@@ -94,6 +94,47 @@ class CureMathTest {
         assertEquals(0.0, CureMath.failureChance("CATHEDRAL", 0.0), 0.001);
     }
 
+    // 1.2.18: the curable-subrace vocabulary — eligibility is EITHER curse.
+    @Test void curableSubraceVocabulary() {
+        assertEquals("VAMPIRE", CureMath.normalizeSubrace("VAMPIRE"));
+        assertEquals("VAMPIRE", CureMath.normalizeSubrace("Vampire"));
+        assertEquals("WEREWOLF", CureMath.normalizeSubrace("WEREWOLF"));
+        assertEquals("WEREWOLF", CureMath.normalizeSubrace("werewolf"));
+        assertEquals("", CureMath.normalizeSubrace(""));
+        assertEquals("", CureMath.normalizeSubrace(null));
+        assertEquals("", CureMath.normalizeSubrace("ELF"));
+        assertTrue(CureMath.isCurableSubrace("VAMPIRE"));
+        assertTrue(CureMath.isCurableSubrace("WEREWOLF"));
+        assertFalse(CureMath.isCurableSubrace(""));
+        assertFalse(CureMath.isCurableSubrace(null));
+        assertEquals("vampire", CureMath.subraceDisplay("VAMPIRE"));
+        assertEquals("werewolf", CureMath.subraceDisplay("WEREWOLF"));
+        assertEquals("vampirism", CureMath.conditionDisplay("VAMPIRE"));
+        assertEquals("lycanthropy", CureMath.conditionDisplay("WEREWOLF"));
+    }
+
+    // 1.2.18: the relapse-state mapping — WEREWOLF_AGAIN is the parallel
+    // state; every pre-1.2.18 mapping is unchanged, and any *_AGAIN state
+    // reads as the full-relapse stage 4 on the Races FaithHook contract.
+    @Test void relapseStateMapping() {
+        assertEquals("VAMPIRE_AGAIN", CureMath.relapseStateFor("VAMPIRE"));
+        assertEquals("WEREWOLF_AGAIN", CureMath.relapseStateFor("WEREWOLF"));
+        assertEquals("VAMPIRE_AGAIN", CureMath.relapseStateFor(""));   // legacy unstamped cure = vampire
+        assertEquals("VAMPIRE_AGAIN", CureMath.relapseStateFor(null));
+        assertEquals("VAMPIRE", CureMath.subraceForRelapseState("VAMPIRE_AGAIN"));
+        assertEquals("WEREWOLF", CureMath.subraceForRelapseState("WEREWOLF_AGAIN"));
+        assertEquals("", CureMath.subraceForRelapseState("CONFIRMED"));
+        assertEquals(4, CureMath.relapseStageForCureState("VAMPIRE_AGAIN", 0));
+        assertEquals(4, CureMath.relapseStageForCureState("WEREWOLF_AGAIN", 0));
+        assertEquals(0, CureMath.relapseStageForCureState("CONFIRMED", 3));
+        assertEquals(0, CureMath.relapseStageForCureState("NONE", 0));
+        assertEquals(2, CureMath.relapseStageForCureState("UNCONFIRMED", 2));
+        // The enum vocabulary appends WEREWOLF_AGAIN LAST: old ordinals unchanged.
+        assertEquals(0, PilgrimageMath.CureState.NONE.ordinal());
+        assertEquals(4, PilgrimageMath.CureState.VAMPIRE_AGAIN.ordinal());
+        assertEquals(5, PilgrimageMath.CureState.WEREWOLF_AGAIN.ordinal());
+    }
+
     @Test void prestigeWindow() {
         long now = 100 * DAY, window = 30 * DAY;
         assertTrue(CureMath.prestigeAllowed(0, now, window));                 // never granted
