@@ -3595,3 +3595,14 @@ FAITH_EVENT leg (type whitelist: `founded`, ⛪ render) — staged
 with this train, deployed separately by the coordinator. Suites:
 see the staged BUILD-NOTES for the counted runs. LOCAL ONLY at
 ship time: built and tested, not pushed, not deployed.
+
+## Changelog — 1.2.19 no burned money (2026-12-11)
+
+Tyler: "never let the money just disappear / make it go where it is
+meant to go." Rite offerings (cure incl. cathedral failure path,
+citizen cure, pilgrimage, blessing, bestowal, ward) land in the
+temple faction treasury; if that deposit fails the offering is
+refunded to the payer, never "consumed by the rite." Founding cost
+and temple registration remain design sinks pending Tyler's ruling;
+NPC officiation spend and state-faith rededication likewise flagged
+in the wave BUILD-NOTES, not silently rerouted.

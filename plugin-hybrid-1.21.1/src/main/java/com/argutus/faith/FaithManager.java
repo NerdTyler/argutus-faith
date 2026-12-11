@@ -2103,10 +2103,15 @@ public final class FaithManager {
         return false;
     }
 
-    private String depositOffering(Temple temple, double amount) {
-        if (amount > 0 && factions.available() && factions.treasuryDeposit(temple.factionId(), amount))
+    /** No burned money (Tyler 2026-12-11): offering lands in the temple
+     *  faction treasury; if that deposit fails it is refunded to the
+     *  payer, never consumed. */
+    private String depositOffering(Temple temple, double amount, java.util.UUID payer) {
+        if (amount <= 0) return "";
+        if (temple != null && factions.available() && factions.treasuryDeposit(temple.factionId(), amount))
             return " The offering was deposited into the temple faction's treasury.";
-        return " The offering was consumed by the rite.";
+        if (payer != null) vault.deposit(payer, amount);
+        return " The temple treasury could not receive the offering, so it was returned to the payer.";
     }
 
     /** Theocracy bonus: cure prestige accrues to the temple's faction, once per patient per window. */
@@ -2231,13 +2236,14 @@ public final class FaithManager {
             data.addEvent(now + "|CURE_FAILED faith=" + rel.id() + " patient=" + patient.getName() + " tier=" + required);
             save();
             return "FAILED: the rite fails — but the sun feels weaker on your skin, for a time."
-                    + " The offering of " + fmt(amount) + " was consumed.";
+                    + " The offering of " + fmt(amount) + " was given to the temple."
+                    + depositOffering(temple, amount, patient.getUniqueId());
         }
         if (!races.cureCurableSubrace(patient.getUniqueId())) {
             if (amount > 0) vault.deposit(patient.getUniqueId(), amount); // refund — the curse would not lift
             return "FAILED: the rite could not lift the curse — the offering was returned.";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, patient.getUniqueId());
         grantCurePrestige(temple, patient.getUniqueId(), now);
         // §F13.7 (R49): the cure is PROVISIONAL — CURED-UNCONFIRMED until the
         // confirmation pilgrimage is walked inside the deadline.
@@ -2355,7 +2361,7 @@ public final class FaithManager {
         addCureDriftStep(citizenId, temple.religionId(), 50.0);
         markCuredUnconfirmed(PilgrimState.citizenKey(citizenId), cname,
                 rel.id(), temple.tier() + " of " + rel.name(), now, subrace);
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         grantCurePrestige(temple, citizenId, now);
         data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname + " subrace=" + subrace
                 + " tier=" + required + " offering=" + fmt(amount) + " paid-by-officiant"
@@ -2786,7 +2792,7 @@ public final class FaithManager {
             if (!vault.available()) return "FAILED: the offering cannot be paid — no economy is available.";
             if (!vault.withdraw(p.getUniqueId(), amount))
                 return "FAILED: you cannot pay the offering of " + fmt(amount) + " (offer 0 is always allowed — the journey is the cost).";
-            depositOffering(dest, amount);
+            depositOffering(dest, amount, p.getUniqueId());
         }
         dest.addPilgrimTraffic(1);
         data.addEvent(now + "|PILGRIMAGE_RITE pilgrim=" + p.getName() + " at " + dest.tier() + "@" + dest.locRef()
@@ -3300,7 +3306,7 @@ public final class FaithManager {
             if (!vault.withdraw(recipient.getUniqueId(), amount))
                 return "FAILED: " + recipient.getName() + " cannot pay the blessing offering of " + fmt(amount) + ".";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, recipient.getUniqueId());
         long now = System.currentTimeMillis();
         long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
@@ -3345,7 +3351,7 @@ public final class FaithManager {
             if (!vault.withdraw(officiant.getUniqueId(), amount))
                 return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         long now = System.currentTimeMillis();
         long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
@@ -3535,7 +3541,7 @@ public final class FaithManager {
             if (pb.amount() > 0) vault.deposit(recipient.getUniqueId(), pb.amount()); // full refund — the gift would not take root
             return "FAILED: the gift would not take root — the offering was returned in full.";
         }
-        String depositNote = temple == null ? " The offering was consumed by the rite." : depositOffering(temple, pb.amount());
+        String depositNote = depositOffering(temple, pb.amount(), recipient.getUniqueId());
         String sireName = plugin.getServer().getOfflinePlayer(pb.officiant()).getName();
         if (sireName == null || sireName.isEmpty()) sireName = pb.officiant().toString();
         long now = System.currentTimeMillis();
@@ -3679,7 +3685,7 @@ public final class FaithManager {
             return "FAILED: the gift would not take root — the citizen's record could not be updated, and your offering was returned.";
         }
         addCureDriftStep(citizenId, rel.id(), 100.0); // the FULL step at the rite (§F14.3)
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         data.addEvent(System.currentTimeMillis() + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
                 + " sire=" + officiant.getName() + " temple=TEMPLE offering=" + fmt(amount) + " paid-by=officiant");
         save();
@@ -3774,7 +3780,7 @@ public final class FaithManager {
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
         st.setDisplayName(recipient.getName());
         st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, recipient.getUniqueId());
         wardSweep(recipient.getLocation(), recipient);
         data.addEvent(now + "|WARD faith=" + rel.id() + " recipient=" + recipient.getName()
                 + " form=" + form.name() + " until=" + until);
@@ -3820,7 +3826,7 @@ public final class FaithManager {
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
         st.setDisplayName(cname);
         st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         org.bukkit.entity.LivingEntity embodied = citizenEntity(citizenId);
         if (embodied != null) wardSweep(embodied.getLocation(), embodied);
         data.addEvent(now + "|WARD_CITIZEN faith=" + rel.id() + " citizen=" + cname
