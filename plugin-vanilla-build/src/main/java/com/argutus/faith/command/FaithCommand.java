@@ -123,9 +123,14 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 String id = manager.foundReligion(relName, tenets, !insular,
                         "PLAYER", p.getUniqueId().toString(), privilege ? f.id() : null, privilege);
                 if (id.startsWith("FAILED")) {
-                    if (!privilege && cost > 0) manager.vault().deposit(p.getUniqueId(), cost);
+                    if (!privilege && cost > 0 && !manager.vault().deposit(p.getUniqueId(), cost))
+                        manager.queuePayout("PLAYER", p.getUniqueId().toString(), cost, "founding failed, refund failed");
                     p.sendMessage("§c[Faith] " + id);
-                } else p.sendMessage("§a[Faith] Founded " + relName + " (" + id + ")" + (privilege ? " — FREE via Theocracy privilege; now your state faith." : ""));
+                } else {
+                    if (!privilege && cost > 0) manager.creditEndowment(id, cost, "founding by " + p.getName());
+                    p.sendMessage("§a[Faith] Founded " + relName + " (" + id + ")" + (privilege ? " — FREE via Theocracy privilege; now your state faith."
+                            : " — the founding cost endows " + relName + " (faith endowment)."));
+                }
                 return true;
             }
             case "temple" -> {

@@ -7,7 +7,7 @@ hooks:
   retry-max-attempts: 40         # ~10 minutes at the default interval, then the driver settles that hook
 
 founding:
-  cost: 500                      # from the founder's Vault balance; WAIVED by the Theocracy privilege (§F9)
+  cost: 500                      # from the founder's Vault balance into the new faith's ENDOWMENT (1.2.20); WAIVED by the Theocracy privilege (§F9)
 
 temples:
   cost-shrine: 100
@@ -150,7 +150,8 @@ bestowal:
 # its world, within presence-radius), an eligible PRIEST citizen works its
 # citizen rites: bestowal at a vampire church, the cure at a curing church.
 # Blessing and ward are NEVER auto-worked. The offering is drawn from the
-# temple faction's treasury and SPENT (never re-deposited).
+# temple faction's treasury and paid into the officiating priest's purse
+# (1.2.20 route-all-sinks; queued loud if that credit fails).
 npc-officiation:
   presence-radius: 48            # a player within this many blocks of the temple anchor stands the temple down for the pass
   sire-cooldown-days: 7          # per-priest: days before the same priest may bestow again (the hunger analogue)

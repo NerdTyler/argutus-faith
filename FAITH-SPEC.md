@@ -3606,3 +3606,17 @@ refunded to the payer, never "consumed by the rite." Founding cost
 and temple registration remain design sinks pending Tyler's ruling;
 NPC officiation spend and state-faith rededication likewise flagged
 in the wave BUILD-NOTES, not silently rerouted.
+
+## Changelog — 1.2.20 route all sinks (2026-12-11)
+
+Tyler ruling: route all sinks to recommended recipients, no burned
+money. NPC officiation offering (bestowal 50 / cure 100 at defaults)
+pays the officiating priest's citizen purse (queued loud + daily
+retry if that credit fails). Founding 500, temple registration
+100/300/1000 and rededication 100/temple credit the faith's
+ENDOWMENT purse (`faithEndowment`, additive in faith.yml);
+registration failing after payment refunds in full (queued if the
+refund fails). Reparations shares to deleted/unreachable factions
+refund to the loser, queued loud if the refund fails. Debit ==
+credit everywhere; no amounts retuned. GUI + command announce the
+endowment recipient.

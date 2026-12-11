@@ -250,6 +250,20 @@ public final class NpcsHook implements RetryableHook {
         } catch (ReflectiveOperationException | RuntimeException e) { return false; }
     }
 
+    private Method depositPurseMethod; private boolean depositPurseProbed;
+    /** 1.2.20: credit a citizen's purse (NPCs depositCitizenPurse). False when absent/refused — caller queues. */
+    public boolean depositCitizenPurse(UUID id, double amount) {
+        if (!resolve() || id == null || amount <= 0) return false;
+        try {
+            if (!depositPurseProbed) { depositPurseProbed = true;
+                try { depositPurseMethod = manager.getClass().getMethod("depositCitizenPurse", UUID.class, double.class); }
+                catch (NoSuchMethodException e) { depositPurseMethod = null; } }
+            if (depositPurseMethod == null) return false;
+            Object v = depositPurseMethod.invoke(manager, id, amount);
+            return Boolean.TRUE.equals(v);
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
     /**
      * Live location of a citizen: the spawned entity (entityRef parsed
      * as an entity UUID) when present, else the anchorRef location.

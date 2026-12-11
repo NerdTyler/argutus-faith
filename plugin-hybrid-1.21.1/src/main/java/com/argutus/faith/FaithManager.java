@@ -758,6 +758,54 @@ public final class FaithManager {
     public FactionsHook factions() { return factions; }
     public NpcsHook npcs() { return npcs; }
     public VaultHook vault() { return vault; }
+
+    // ---- 1.2.20 route-all-sinks (Tyler: route all, no burned money) ----
+    /** Credit a faith's endowment purse (founding/temple/rededication recipient). */
+    public void creditEndowment(String religionId, double amount, String why) {
+        if (amount <= 0 || religionId == null || religionId.isEmpty()) return;
+        data.creditEndowment(religionId, amount);
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_CREDIT faith=" + religionId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(religionId)) + " why=" + why);
+        save();
+    }
+    public double endowmentOf(String religionId) { return data.endowmentOf(religionId); }
+    /** Queue a failed credit as a named liability + loud log; retried daily. */
+    public void queuePayout(String kind, String target, double amount, String reason) {
+        if (amount <= 0) return;
+        data.queuePayout(kind, target, amount, reason, System.currentTimeMillis());
+        plugin.getLogger().warning("[Faith] PAYOUT QUEUED kind=" + kind + " target=" + target
+                + " amount=" + fmt(amount) + " reason=" + reason + " — will retry daily, money is NOT burned.");
+        save();
+    }
+    /** Daily retry of queued payouts; successes leave the queue, failures stay + log. */
+    public void retryPendingPayouts() {
+        if (data.pendingPayouts.isEmpty()) return;
+        java.util.List<String> keep = new java.util.ArrayList<>();
+        for (String line : data.pendingPayouts) {
+            String[] p = line.split("\\|", -1);
+            boolean done = false;
+            try {
+                double amt = Double.parseDouble(p[2]);
+                done = switch (p[0]) {
+                    case "FACTION" -> factions.available() && factions.treasuryDeposit(UUID.fromString(p[1]), amt);
+                    case "PRIEST" -> npcs.available() && npcs.depositCitizenPurse(UUID.fromString(p[1]), amt);
+                    case "PLAYER" -> vault.available() && vault.deposit(UUID.fromString(p[1]), amt);
+                    default -> false;
+                };
+                if (done) plugin.getLogger().info("[Faith] queued payout settled: " + line);
+            } catch (RuntimeException e) { done = false; }
+            if (!done) keep.add(line);
+        }
+        data.pendingPayouts.clear(); data.pendingPayouts.addAll(keep);
+        if (!keep.isEmpty()) plugin.getLogger().warning("[Faith] " + keep.size() + " payout(s) still queued (credit still failing).");
+        save();
+    }
+    /** Pay the officiating priest; queue loud if the purse credit fails. */
+    private void payPriest(UUID priestId, double amount, String rite) {
+        if (amount <= 0) return;
+        if (npcs.available() && npcs.depositCitizenPurse(priestId, amount)) return;
+        queuePayout("PRIEST", String.valueOf(priestId), amount, "NPC officiation " + rite + " priest purse credit failed");
+    }
     public RacesHook races() { return races; }
     public ArtifactsHook artifacts() { return artifacts; }
     public com.argutus.faith.hook.SorceryHook sorcery() { return sorcery; }
@@ -1749,6 +1797,8 @@ public final class FaithManager {
                 continue;
             }
             if (!target.isEmpty() && factions.available() && factions.treasuryWithdraw(factionId, perTemple)) {
+                // 1.2.20: rededication money endows the NEW faith, never burned.
+                data.creditEndowment(target, perTemple);
                 t.setReligionId(target); t.setContested(false); t.setOccupied(false); rededicated++;
             } else if (!t.religionId().isEmpty()) { t.setContested(true); contested++; }
         }
@@ -1772,7 +1822,7 @@ public final class FaithManager {
         data.addEvent(now + "|STATE_FAITH_SWITCH faction=" + factionId + " " + oldFaith + " -> " + target + " via " + how);
         save();
         return "OK: state faith now " + (target.isEmpty() ? "<none>" : religionName(target))
-                + "; rededicated=" + rededicated + ", contested=" + contested
+                + "; rededicated=" + rededicated + (rededicated > 0 ? " (rededication paid into the " + religionName(target) + " endowment)" : "") + ", contested=" + contested
                 + (occupiedKept > 0 ? ", " + occupiedKept + " holy site(s) kept OCCUPIED for the original faith (R53)" : "")
                 + (remnant ? ", LOYALIST_REMNANT formed" : "");
     }
@@ -3857,7 +3907,8 @@ public final class FaithManager {
      * curing church; blessing and ward are NEVER auto-worked (no
      * demand signal; the ward's 30 minutes cannot meet a daily
      * cadence). The offering is drawn from the temple faction's
-     * treasury and SPENT, never re-deposited. Every willingness
+     * treasury and paid into the officiating priest's purse
+     * (1.2.20 route-all-sinks; queued loud if that credit fails). Every willingness
      * axis, standing and consent rule that binds a player officiant
      * binds the priest identically; skipped candidates log nothing.
      * Runs in runDaily AFTER citizenConfirmationDaily (yesterday's
@@ -3934,13 +3985,15 @@ public final class FaithManager {
                     double amount = bestowalAmount();
                     if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
                     if (!npcs.setCitizenSubrace(cand.id(), "VAMPIRE")) {
-                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount); // the write failed — the treasury is made whole
+                        if (amount > 0 && !factions.treasuryDeposit(temple.factionId(), amount))
+                            queuePayout("FACTION", String.valueOf(temple.factionId()), amount, "NPC bestowal write failed, treasury refund failed");
                         continue;
                     }
+                    payPriest(priest.id(), amount, "bestowal"); // 1.2.20: offering -> priest purse
                     addCureDriftStep(cand.id(), rel.id(), 100.0);
                     data.npcSireBestowalAt.put(priest.id(), now);
                     data.addEvent(now + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
-                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName + " (NPC priest) paid-by=temple-treasury");
+                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName + " (NPC priest) paid-by=temple-treasury paid-to=priest-purse");
                     worked.add(cand.id());
                     done++;
                     break; // the working priest is now on his sire cooldown — this temple's bestowals are done for the pass
@@ -3953,9 +4006,11 @@ public final class FaithManager {
                             cfg().getDouble("cure.mission-multiplier", 0.5));
                     if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
                     if (!npcs.setCitizenSubrace(cand.id(), "")) {
-                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount);
+                        if (amount > 0 && !factions.treasuryDeposit(temple.factionId(), amount))
+                            queuePayout("FACTION", String.valueOf(temple.factionId()), amount, "NPC cure write failed, treasury refund failed");
                         continue;
                     }
+                    payPriest(priest.id(), amount, "cure"); // 1.2.20: offering -> priest purse
                     addCureDriftStep(cand.id(), rel.id(), 50.0);
                     markCuredUnconfirmed(PilgrimState.citizenKey(cand.id()), cname,
                             rel.id(), temple.tier() + " of " + rel.name(), now, cand.curableSubrace());
@@ -3963,7 +4018,7 @@ public final class FaithManager {
                     data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
                             + " subrace=" + cand.curableSubrace()
                             + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName
-                            + " (NPC priest) paid-by=temple-treasury (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
+                            + " (NPC priest) paid-by=temple-treasury paid-to=priest-purse (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
                     worked.add(cand.id());
                     done++;
                 }
@@ -4086,6 +4141,7 @@ public final class FaithManager {
     /** Daily 04:00 Detroit processing (house watermark pattern, same as ArgutusNpcs). */
     public void runDaily(String today) {
         plugin.getLogger().info("ArgutusFaith daily processing for " + today);
+        retryPendingPayouts(); // 1.2.20: queued credits retry daily, never burned
         publishRegistrySummary();
         runMigration();
         long now = System.currentTimeMillis();
