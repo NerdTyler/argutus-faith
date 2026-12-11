@@ -68,6 +68,14 @@ public final class FaithData {
         if (religionId == null || religionId.isEmpty() || amount <= 0) return;
         faithEndowment.merge(religionId, amount, Double::sum);
     }
+    /** §F20: debit the endowment in full or not at all (ChurchCharterMath.debitable). */
+    public boolean debitEndowment(String religionId, double amount) {
+        if (religionId == null || religionId.isEmpty()
+                || !com.argutus.faith.logic.ChurchCharterMath.debitable(endowmentOf(religionId), amount))
+            return false;
+        faithEndowment.put(religionId, endowmentOf(religionId) - amount);
+        return true;
+    }
     public void queuePayout(String kind, String target, double amount, String reason, long now) {
         if (amount <= 0) return;
         pendingPayouts.add(kind + "|" + target + "|" + amount + "|" + String.valueOf(reason).replace('|','/') + "|" + now);

@@ -197,3 +197,16 @@ registry:
   lock-wait-millis: 250
   owner-failover-hours: 26
   summary-refresh-minutes: 15
+
+# CHURCH CHARTER (§F20, 1.2.21) — Tyler 2026-12-11: "allow a church to
+# found a faction too". The faith's recorded leader charters a temple
+# town into a sovereign faction of a church-friendly government
+# (theocracy first: the faith IS the state; monarchy/feudal: sacred
+# hierarchy). The price is debited from the faith ENDOWMENT by the NPCs
+# charter engine (faithDebitEndowment) and credited to the new
+# faction's treasury — never burned; a failed founding refunds via
+# faithCreditEndowment. DESIGN DEFAULTS, awaiting the balance audit.
+church-charter:
+  enabled: true
+  cost: 25000                    # DESIGN DEFAULT endowment price, endowing the faction treasury
+  governments: [theocracy, monarchy, feudal]

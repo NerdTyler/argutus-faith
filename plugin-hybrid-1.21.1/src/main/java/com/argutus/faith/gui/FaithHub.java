@@ -155,6 +155,14 @@ public final class FaithHub implements Listener {
         i.setItem(19, item(Material.BEACON, "§eHoly Sites", "§7Founding temples + cathedrals, and who holds them"));
         i.setItem(20, item(Material.MAP, "§ePilgrimage", "§7The road is the rite — destinations, your record,", "§7declare / rite / close (§F13), declare or leave a faith"));
         i.setItem(21, item(Material.IRON_SWORD, "§eReligious Wars", "§7Read-only — declarations live in /f diplomacy"));
+        // §F20 (1.2.21): church charter tile. Towns live in NPCs, so the
+        // hub cannot offer a town picker — the tile reads eligibility
+        // (leader/endowment/governments) and hands over the exact
+        // command; the quote/confirm itself is the command's two-step.
+        i.setItem(22, item(Material.WRITABLE_BOOK, "§eCharter a Faction",
+                "§7A church founds a sovereign faction (§F20)",
+                "§7Faith leader only — theocracy / monarchy / feudal",
+                "§7Click: your eligibility + the charter command"));
         i.setItem(23, item(Material.PAPER, "§eRecent Faith Events", "§7Foundings, switches, prophets, schisms"));
         i.setItem(24, item(Material.GOLDEN_APPLE, "§eBlessing", "§7The temple blessing that stops the sickness", "§7from taking root (Races SPEC, Door 3)"));
         i.setItem(25, item(Material.SUNFLOWER, "§eCure the Cursed", "§7Perform the cure rite on a nearby vampire or werewolf", "§7Stand at a temple of a willing faith"));
@@ -1292,6 +1300,10 @@ public final class FaithHub implements Listener {
                 else if (slot == 19) { setPageOf(p, "HOLY", 0); openHolySites(p); }
                 else if (slot == 21) { setPageOf(p, "WARS", 0); openWars(p); }
                 else if (slot == 23) { setPageOf(p, "EVENTS", 0); openEvents(p); }
+                else if (slot == 22) {
+                    p.closeInventory();
+                    p.sendMessage("§e[Faith] " + manager.churchCharterStatus(p));
+                }
                 else if (slot == 25) { setPageOf(p, "CURE", 0); openCure(p); }
                 else if (slot == 20) { setPageOf(p, "PILGRIMAGE", 0); openPilgrimage(p); }
                 else if (slot == 24) { setPageOf(p, "BLESS", 0); openBless(p); }

@@ -265,6 +265,35 @@ public final class NpcsHook implements RetryableHook {
     }
 
     /**
+     * §F20 (1.2.21): forward a church charter to the NPCs sovereign-
+     * founding engine, reflectively —
+     * NpcManager.charterTownFaction(UUID, String, String, boolean, boolean)
+     * returning a house OK:/FAILED: string. Null = the engine is not
+     * present in this NPCs build (or NPCs is absent): the caller
+     * refuses honestly and nothing has moved. An invocation failure
+     * reads as FAILED with the cause, never as success.
+     */
+    public String charterTownFaction(UUID actor, String townIdOrName, String govId,
+                                     boolean secede, boolean dissolveCompany) {
+        if (!resolve() || actor == null) return null;
+        try {
+            Method m;
+            try {
+                m = manager.getClass().getMethod("charterTownFaction",
+                        UUID.class, String.class, String.class, boolean.class, boolean.class);
+            } catch (NoSuchMethodException e) { return null; }
+            Object v = m.invoke(manager, actor, townIdOrName, govId, secede, dissolveCompany);
+            return v == null ? "FAILED: the NPCs charter engine returned no verdict." : String.valueOf(v);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ite && ite.getCause() != null
+                    ? ite.getCause() : e;
+            logger.warning("ArgutusNpcs charterTownFaction failed: " + cause);
+            return "FAILED: the NPCs charter engine errored (" + cause.getMessage() + ") — check the server log; "
+                    + "any endowment debit is the engine's to refund via faithCreditEndowment.";
+        }
+    }
+
+    /**
      * Live location of a citizen: the spawned entity (entityRef parsed
      * as an entity UUID) when present, else the anchorRef location.
      * Null when neither resolves.

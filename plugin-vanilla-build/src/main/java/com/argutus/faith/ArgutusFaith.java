@@ -146,6 +146,14 @@ public final class ArgutusFaith extends JavaPlugin {
     }
     public List<String> pendingPrisonerReleases() { return manager.pendingPrisonerReleases(); }
     public String faithOfNpc(UUID npcId) { return manager.faithOfNpc(npcId); }
+    /** §F20 (1.2.21) church charter contract for NPCs — same signatures as FaithManager's. */
+    public java.util.Map<String, Object> faithFacts(String faithId) { return manager.faithFacts(faithId); }
+    public boolean faithDebitEndowment(String faithId, double amount, String reason) {
+        return manager.faithDebitEndowment(faithId, amount, reason);
+    }
+    public boolean faithCreditEndowment(String faithId, double amount, String reason) {
+        return manager.faithCreditEndowment(faithId, amount, reason);
+    }
     public double censurePressure(UUID factionId) { return manager.censurePressure(factionId); }
     public String compositionBand(UUID factionId) { return manager.compositionBand(factionId); }
     public List<String> synergyFlags(UUID factionId) { return manager.synergyFlags(factionId); }

@@ -133,6 +133,35 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 }
                 return true;
             }
+            case "charter" -> {
+                // §F20 (1.2.21): church-founded faction. Leader-only gate,
+                // church-friendly governments and the endowment price are
+                // judged in the manager (ChurchCharterMath); two-step
+                // confirm on the rite-arming rails — first call quotes
+                // the exact terms, the identical repeat charters.
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                var parsed = com.argutus.faith.logic.ChurchCharterMath.parse(args);
+                if (parsed.error() != null) {
+                    p.sendMessage("§c[Faith] " + parsed.error() + " — governments: " + manager.churchCharterGovernments());
+                    p.sendMessage("§7[Faith] " + manager.churchCharterStatus(p));
+                    return true;
+                }
+                String quote = manager.churchCharterQuote(p, parsed.town(), parsed.gov(), parsed.secede());
+                if (quote.startsWith("FAILED")) {
+                    riteArmed.remove(p.getUniqueId());
+                    p.sendMessage("§c[Faith] " + quote);
+                    return true;
+                }
+                String key = "charter:" + parsed.town().toLowerCase() + "|" + parsed.gov() + "|" + parsed.secede();
+                if (riteConfirms(p, key)) {
+                    riteArmed.remove(p.getUniqueId());
+                    p.sendMessage("§e[Faith] " + manager.charterChurchFaction(p, parsed.town(), parsed.gov(), parsed.secede()));
+                } else {
+                    armRite(p, key);
+                    p.sendMessage("§e[Faith] " + quote);
+                }
+                return true;
+            }
             case "temple" -> {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 if (args.length < 2) { p.sendMessage("§cUsage: /faith temple <SHRINE|TEMPLE|CATHEDRAL> [religionId]"); return true; }
@@ -730,6 +759,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/faith none       declare no state faith");
         sender.sendMessage("§7/faith found <name...> <tenet1> <tenet2> [insular]   found a religion (multi-word names welcome; tenets come last)");
         sender.sendMessage("§7/faith cult       found the Cult of the State (Fascist)");
+        sender.sendMessage("§7/faith charter <town> <government> [secede]   the faith leader charters a sovereign faction for the church (§F20; theocracy/monarchy/feudal; first call quotes the endowment price, repeat confirms)");
         sender.sendMessage("§7/faith temple <SHRINE|TEMPLE|CATHEDRAL> [religionId]   register a temple where you stand");
         sender.sendMessage("§7/faith cure [name]   cure a curable subrace (vampirism or lycanthropy) at a temple (no name: list the cursed near you, with prices; with a name: the first call quotes the offering, the repeat within 60s performs the rite)");
         sender.sendMessage("§7/faith join <id>  declare a personal faith (§F6) · /faith leave   declare none");
@@ -803,7 +833,7 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
             // standard Companies 1.3.7 NEW-4 set).
             java.util.List<String> subs = new java.util.ArrayList<>(List.of(
                     "help", "list", "info", "temples", "history", "cbs", "events",
-                    "adopt", "none", "found", "cult", "temple", "cure", "join", "leave", "bless", "bestow", "ward", "pilgrimage", "corruption", "discipline"));
+                    "adopt", "none", "found", "cult", "charter", "temple", "cure", "join", "leave", "bless", "bestow", "ward", "pilgrimage", "corruption", "discipline"));
             if (sender.hasPermission("argutusfaith.admin")) {
                 subs.add(7, "daily");
                 subs.add("founderstamp"); // §F14.2: admin-gated at execution, so completion is too (FA-06 pattern)
@@ -895,6 +925,15 @@ public final class FaithCommand implements CommandExecutor, TabCompleter {
                 for (var c : manager.npcs().citizens())
                     if (c.name() != null && !c.name().isEmpty() && c.name().toLowerCase().startsWith(prefix)) names.add(c.name());
             return names;
+        }
+        if (args.length >= 3 && args[0].equalsIgnoreCase("charter")) {
+            // Town is free-form (multi-word); the completable tail is the
+            // church-friendly government + the secede flag.
+            String prefix = args[args.length - 1].toLowerCase();
+            java.util.List<String> out = new java.util.ArrayList<>();
+            for (String g : manager.churchCharterGovernments()) if (g.startsWith(prefix)) out.add(g);
+            if ("secede".startsWith(prefix)) out.add("secede");
+            return out;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("founderstamp"))
             return manager.religions().stream().map(Religion::id)

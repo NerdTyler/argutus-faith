@@ -6,6 +6,7 @@ import com.argutus.faith.hook.FaithEvents;
 import com.argutus.faith.hook.NpcsHook;
 import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
+import com.argutus.faith.logic.ChurchCharterMath;
 import com.argutus.faith.logic.ComplianceMath;
 import com.argutus.faith.logic.CorruptionStance;
 import com.argutus.faith.logic.CureMath;
@@ -769,6 +770,215 @@ public final class FaithManager {
         save();
     }
     public double endowmentOf(String religionId) { return data.endowmentOf(religionId); }
+
+    // ---- §F20 (1.2.21) church-founded factions: the NPCs reflective contract ----
+    // NPCs' charter engine reads/debits the faith through these three
+    // methods (exact signatures, house String/double/Map shapes). The
+    // endowment is the 1.2.20 route-all-sinks purse: founding, temple
+    // registration and rededication money lands there; a charter debits
+    // it and the CALLER (NPCs) credits the new faction's treasury —
+    // debit == credit, never burned. Tithes/rite money keep landing in
+    // the temple treasury / endowment exactly as before; the charter is
+    // the one bridge from endowment to faction treasury.
+
+    public double churchCharterCost() {
+        double c = cfg().getDouble("church-charter.cost", ChurchCharterMath.DEFAULT_COST);
+        return ChurchCharterMath.validAmount(c) ? c : ChurchCharterMath.DEFAULT_COST;
+    }
+
+    public List<String> churchCharterGovernments() {
+        return ChurchCharterMath.allowedGovernments(cfg().getStringList("church-charter.governments"));
+    }
+
+    /** Principal temple of a faith: holy site first, then highest tier. Null when templeless. */
+    private Temple principalTemple(String faithId) {
+        Temple best = null; int bestScore = -1;
+        for (Temple t : data.templesOfFaith(faithId)) {
+            int score = (t.holySite() ? 10 : 0) + switch (t.tier() == null ? "" : t.tier().toUpperCase()) {
+                case "CATHEDRAL" -> 3; case "TEMPLE" -> 2; default -> 1;
+            };
+            if (score > bestScore) { bestScore = score; best = t; }
+        }
+        return best;
+    }
+
+    /**
+     * §F20 published facts for NPCs (reflective). Contract keys:
+     * name, leaderId (founder UUID string, "" when the faith has no
+     * person-leader — seeded/cult), leaderName, endowment,
+     * templeTownId. Faith keeps NO town registry (towns are NPCs'), so
+     * templeTownId is honestly "" — the principal temple's holding
+     * faction / location / tier ride as EXTRA keys
+     * (templeFactionId/templeLocRef/templeTier) for the engine to match
+     * its town against, plus founderType/active/stateFaithFactionId/
+     * charterCost/charterGovernments. Unknown faith = empty map.
+     */
+    public java.util.Map<String, Object> faithFacts(String faithId) {
+        java.util.Map<String, Object> out = new LinkedHashMap<>();
+        Religion r = faithId == null ? null : religion(faithId);
+        if (r == null) return out;
+        String leaderId = "";
+        if (("PLAYER".equals(r.founderType()) || "NPC".equals(r.founderType()))
+                && r.founderId() != null && !r.founderId().isBlank()) {
+            try { leaderId = UUID.fromString(r.founderId().trim()).toString(); }
+            catch (IllegalArgumentException ignored) { /* a non-UUID founder names no leader */ }
+        }
+        String leaderName = founderDisplayName(r.founderType(), r.founderId());
+        Temple principal = principalTemple(r.id());
+        out.put("name", r.name());
+        out.put("leaderId", leaderId);
+        out.put("leaderName", leaderName == null ? "" : leaderName);
+        out.put("endowment", data.endowmentOf(r.id()));
+        out.put("templeTownId", "");
+        out.put("founderType", r.founderType());
+        out.put("active", r.active());
+        out.put("stateFaithFactionId", r.stateFaithFactionId());
+        out.put("templeFactionId", principal == null ? "" : principal.factionId().toString());
+        out.put("templeLocRef", principal == null ? "" : principal.locRef());
+        out.put("templeTier", principal == null ? "" : principal.tier());
+        out.put("charterCost", churchCharterCost());
+        out.put("charterGovernments", churchCharterGovernments());
+        return out;
+    }
+
+    /**
+     * §F20 debit the faith endowment (NPCs charter engine). False —
+     * with NOTHING moved — when the faith is absent, the amount is not
+     * a real positive sum, or the endowment cannot cover it in full.
+     * On true the caller MUST route the sum to its named recipient
+     * (the chartered faction's treasury); the log names the reason so
+     * the recipient is on record. Never a burn.
+     */
+    public boolean faithDebitEndowment(String faithId, double amount, String reason) {
+        if (faithId == null || religion(faithId) == null) return false;
+        if (!data.debitEndowment(faithId, amount)) return false;
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_DEBIT faith=" + faithId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(faithId)) + " why=" + reason);
+        plugin.getLogger().info("[Faith] endowment debit faith=" + faithId + " amount=" + fmt(amount)
+                + " balance=" + fmt(data.endowmentOf(faithId)) + " recipient/reason=" + reason);
+        save();
+        return true;
+    }
+
+    /** §F20 refund path: credit the endowment back (e.g. a charter that failed after debit). False when the faith is absent or the amount is unreal. */
+    public boolean faithCreditEndowment(String faithId, double amount, String reason) {
+        if (faithId == null || religion(faithId) == null || !ChurchCharterMath.validAmount(amount)) return false;
+        data.creditEndowment(faithId, amount);
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_CREDIT faith=" + faithId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(faithId)) + " why=" + reason);
+        plugin.getLogger().info("[Faith] endowment credit faith=" + faithId + " amount=" + fmt(amount)
+                + " balance=" + fmt(data.endowmentOf(faithId)) + " reason=" + reason);
+        save();
+        return true;
+    }
+
+    /** Faiths whose recorded leader (PLAYER founder) is this actor. */
+    private List<String> ledFaithIds(UUID actor) {
+        List<String> out = new ArrayList<>();
+        if (actor == null) return out;
+        for (Religion r : data.religions.values())
+            if ("PLAYER".equals(r.founderType()) && actor.toString().equals(r.founderId())) out.add(r.id());
+        return out;
+    }
+
+    /** The actor's charter faith id, "" = leads none, null = leads several undeclared (ambiguous). */
+    private String charterFaithOf(UUID actor) {
+        return ChurchCharterMath.pickLedFaith(ledFaithIds(actor), playerFaithOf(actor));
+    }
+
+    /** One-line charter eligibility readout (GUI tile + quote share it). */
+    public String churchCharterStatus(Player p) {
+        if (p == null) return "FAILED: no player";
+        String faithId = charterFaithOf(p.getUniqueId());
+        if (faithId == null)
+            return "You lead several faiths — declare the chartering one as your faith first (/faith join <id>), then charter.";
+        if (faithId.isEmpty())
+            return "Only a faith's recorded leader may charter a faction for the church (§F20) — you lead no faith.";
+        Religion r = religion(faithId);
+        if (r == null) return "FAILED: your faith record is unavailable.";
+        if (!r.stateFaithFactionId().isEmpty())
+            return r.name() + " has already chartered its faction (" + r.stateFaithFactionId() + ") — one sovereign founding per church.";
+        return r.name() + ": endowment " + fmt(data.endowmentOf(faithId)) + " of " + fmt(churchCharterCost())
+                + " needed; church-friendly governments " + churchCharterGovernments()
+                + ". Charter with: /faith charter <town> <government> [secede] (first call quotes, repeat confirms).";
+    }
+
+    /**
+     * §F20 quote (two-step confirm, first step): the refusal, or the
+     * exact terms. Nothing moves on a quote.
+     */
+    public String churchCharterQuote(Player p, String town, String gov, boolean secede) {
+        if (p == null) return "FAILED: no player";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
+        String faithId = charterFaithOf(p.getUniqueId());
+        if (faithId == null)
+            return "FAILED: you lead several faiths — declare the chartering one as your faith first (/faith join <id>).";
+        Religion r = faithId.isEmpty() ? null : religion(faithId);
+        String verdict = ChurchCharterMath.refusal(
+                cfg().getBoolean("church-charter.enabled", true), r != null,
+                r != null && r.active(), r != null && r.isCult(),
+                r != null && !r.stateFaithFactionId().isEmpty(), town, gov,
+                churchCharterGovernments(), r == null ? 0 : data.endowmentOf(faithId), churchCharterCost());
+        if (verdict != null) return verdict;
+        return "Charter " + town + " as a " + ChurchCharterMath.normalizeGov(gov) + " faction for " + r.name()
+                + (secede ? ", SECEDING from its host land" : "")
+                + ": " + fmt(churchCharterCost()) + " leaves the faith endowment (balance "
+                + fmt(data.endowmentOf(faithId)) + ") and endows the new faction's treasury — never burned. "
+                + r.name() + " becomes its state faith. Nothing is charged yet: repeat the identical command within 60 seconds to charter.";
+    }
+
+    /**
+     * §F20 perform (second step): re-judge every gate, forward to the
+     * NPCs engine reflectively (dissolveCompany=false — a church is not
+     * a company), and ONLY on success mark the religion
+     * stateFaithFactionId + set the new faction's state faith. Faith
+     * does not debit locally: the engine debits via
+     * faithDebitEndowment and credits the faction treasury, refunding
+     * via faithCreditEndowment if founding then fails — one debit, one
+     * credit, no double charge.
+     */
+    public String charterChurchFaction(Player p, String town, String gov, boolean secede) {
+        String quote = churchCharterQuote(p, town, gov, secede);
+        if (quote.startsWith("FAILED")) return quote;
+        String faithId = charterFaithOf(p.getUniqueId());
+        Religion r = religion(faithId);
+        Set<UUID> before = new HashSet<>();
+        if (factions.available()) for (FactionsHook.FactionInfo f : factions.allFactions()) before.add(f.id());
+        String result = npcs.charterTownFaction(p.getUniqueId(), town, ChurchCharterMath.normalizeGov(gov), secede, false);
+        if (result == null)
+            return "FAILED: the NPCs charter engine (charterTownFaction) is not present in this ArgutusNpcs build — "
+                    + "no charter was attempted and no endowment moved (§F20).";
+        if (!ChurchCharterMath.success(result))
+            return result.startsWith("FAILED") ? result : "FAILED: " + result;
+        UUID factionId = ChurchCharterMath.extractUuid(result);
+        if (factionId == null && factions.available()) {
+            List<ChurchCharterMath.Candidate> after = new ArrayList<>();
+            for (FactionsHook.FactionInfo f : factions.allFactions())
+                after.add(new ChurchCharterMath.Candidate(f.id(), f.leader(), f.governmentId()));
+            factionId = ChurchCharterMath.pickNewFaction(before, after, p.getUniqueId(), gov);
+        }
+        if (factionId == null) {
+            plugin.getLogger().warning("[Faith] church charter SUCCEEDED per NPCs but the new faction id could not be resolved"
+                    + " faith=" + faithId + " town=" + town + " result=" + result
+                    + " — stateFaithFactionId NOT marked; set the state faith by hand if needed.");
+            data.addEvent(System.currentTimeMillis() + "|CHURCH_CHARTER faith=" + faithId + " town=" + town
+                    + " gov=" + ChurchCharterMath.normalizeGov(gov) + " faction=UNRESOLVED");
+            save();
+            return result + " (Faith could not resolve the new faction's id, so the state-faith mark was not laid — see server log.)";
+        }
+        r.setStateFaithFactionId(factionId.toString());
+        refreshSettlement(factionId);
+        FactionSettlement s = data.settlementOrCreate(factionId);
+        s.setPreviousFaith(s.stateFaith());
+        s.setStateFaith(faithId);
+        s.setLastSwitchAt(System.currentTimeMillis());
+        MigrationLogic.resolvePending(s, "CHURCH_CHARTER", System.currentTimeMillis());
+        data.addEvent(System.currentTimeMillis() + "|CHURCH_CHARTER faith=" + faithId + " town=" + town
+                + " gov=" + ChurchCharterMath.normalizeGov(gov) + " faction=" + factionId
+                + (secede ? " secede=true" : ""));
+        save();
+        return result + " " + r.name() + " is now the state faith of the chartered faction.";
+    }
     /** Queue a failed credit as a named liability + loud log; retried daily. */
     public void queuePayout(String kind, String target, double amount, String reason) {
         if (amount <= 0) return;

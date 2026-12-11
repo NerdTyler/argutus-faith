@@ -35,6 +35,12 @@ public final class Religion {
      * religion beat (§F6 fade counter). Registry-map ONLY — never in the local codec,
      * so local-only mode's faith.yml stays bit-for-bit 1.2.12. */
     private int templelessDays;
+    /**
+     * §F20 (1.2.21): the faction this church chartered, "" until a
+     * charter SUCCEEDS. Additive codec: written only when non-empty,
+     * so a pre-1.2.21 record and an unchartered record are same bytes.
+     */
+    private String stateFaithFactionId = "";
     private final java.util.List<HolySiteRef> holySites=new java.util.ArrayList<>();
 
     public Religion(String id, String name, String founderType, String founderId,
@@ -57,6 +63,8 @@ public final class Religion {
         // §F14: the stamp key is written ONLY when derived/stamped —
         // an absent key is the not-yet-derived state, not false.
         if (founderVampire != null) m.put("founder-vampire", founderVampire);
+        if (stateFaithFactionId != null && !stateFaithFactionId.isEmpty())
+            m.put("state-faith-faction-id", stateFaithFactionId); // §F20, additive
         return m;
     }
 
@@ -75,6 +83,7 @@ public final class Religion {
         r.parentId = String.valueOf(m.getOrDefault("parent-id", ""));
         r.state = String.valueOf(m.getOrDefault("state", "ACTIVE"));
         r.holyText = String.valueOf(m.getOrDefault("holy-text", ""));
+        r.stateFaithFactionId = String.valueOf(m.getOrDefault("state-faith-faction-id", ""));
         return r;
     }
 
@@ -110,6 +119,9 @@ public final class Religion {
     public String parentId() { return parentId; } public void setParentId(String v) { parentId = v == null ? "" : v; }
     public String state() { return state; } public void setState(String v) { state = v; }
     public String holyText() { return holyText; } public void setHolyText(String v) { holyText = v == null ? "" : v; }
+    /** §F20: faction this church chartered ("" = none); set ONLY on a successful charter. */
+    public String stateFaithFactionId() { return stateFaithFactionId == null ? "" : stateFaithFactionId; }
+    public void setStateFaithFactionId(String v) { stateFaithFactionId = v == null ? "" : v; }
     public void setName(String v) { name = v; }
     public void setId(String v) { id = v; }
     // §F15 envelope + holy-site references
