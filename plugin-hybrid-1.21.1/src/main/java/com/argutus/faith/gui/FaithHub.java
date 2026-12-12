@@ -155,6 +155,14 @@ public final class FaithHub implements Listener {
         i.setItem(19, item(Material.BEACON, "§eHoly Sites", "§7Founding temples + cathedrals, and who holds them"));
         i.setItem(20, item(Material.MAP, "§ePilgrimage", "§7The road is the rite — destinations, your record,", "§7declare / rite / close (§F13), declare or leave a faith"));
         i.setItem(21, item(Material.IRON_SWORD, "§eReligious Wars", "§7Read-only — declarations live in /f diplomacy"));
+        // §F20 (1.2.21): church charter tile. Towns live in NPCs, so the
+        // hub cannot offer a town picker — the tile reads eligibility
+        // (leader/endowment/governments) and hands over the exact
+        // command; the quote/confirm itself is the command's two-step.
+        i.setItem(22, item(Material.WRITABLE_BOOK, "§eCharter a Faction",
+                "§7A church founds a sovereign faction (§F20)",
+                "§7Faith leader only — theocracy / monarchy / feudal",
+                "§7Click: your eligibility + the charter command"));
         i.setItem(23, item(Material.PAPER, "§eRecent Faith Events", "§7Foundings, switches, prophets, schisms"));
         i.setItem(24, item(Material.GOLDEN_APPLE, "§eBlessing", "§7The temple blessing that stops the sickness", "§7from taking root (Races SPEC, Door 3)"));
         i.setItem(25, item(Material.SUNFLOWER, "§eCure the Cursed", "§7Perform the cure rite on a nearby vampire or werewolf", "§7Stand at a temple of a willing faith"));
@@ -1292,6 +1300,10 @@ public final class FaithHub implements Listener {
                 else if (slot == 19) { setPageOf(p, "HOLY", 0); openHolySites(p); }
                 else if (slot == 21) { setPageOf(p, "WARS", 0); openWars(p); }
                 else if (slot == 23) { setPageOf(p, "EVENTS", 0); openEvents(p); }
+                else if (slot == 22) {
+                    p.closeInventory();
+                    p.sendMessage("§e[Faith] " + manager.churchCharterStatus(p));
+                }
                 else if (slot == 25) { setPageOf(p, "CURE", 0); openCure(p); }
                 else if (slot == 20) { setPageOf(p, "PILGRIMAGE", 0); openPilgrimage(p); }
                 else if (slot == 24) { setPageOf(p, "BLESS", 0); openBless(p); }
@@ -1687,10 +1699,13 @@ public final class FaithHub implements Listener {
         String id = manager.foundReligion(d.name, d.tenets, d.proselytizing, "PLAYER", p.getUniqueId().toString(),
                 privilege ? f.id() : null, privilege);
         if (id.startsWith("FAILED")) {
-            if (!privilege && cost > 0) manager.vault().deposit(p.getUniqueId(), cost); // refund
+            if (!privilege && cost > 0 && !manager.vault().deposit(p.getUniqueId(), cost))
+                manager.queuePayout("PLAYER", p.getUniqueId().toString(), cost, "founding failed, refund failed");
             p.sendMessage("§c[Faith] " + id);
         } else {
-            p.sendMessage("§a[Faith] Founded " + d.name + " (" + id + ")" + (privilege ? " — FREE via Theocracy privilege; it is now your state faith." : ""));
+            if (!privilege && cost > 0) manager.creditEndowment(id, cost, "founding by " + p.getName());
+            p.sendMessage("§a[Faith] Founded " + d.name + " (" + id + ")" + (privilege ? " — FREE via Theocracy privilege; it is now your state faith."
+                    : " — the founding cost endows " + d.name + " (faith endowment)."));
             drafts.remove(p.getUniqueId());
         }
         openHub(p);
@@ -1728,17 +1743,30 @@ public final class FaithHub implements Listener {
             factionId = f != null ? f.id() : p.getUniqueId(); // no-Factions fallback: player's own registry entry
         }
         double cost = manager.templeCost(tier);
-        boolean paid = false;
+        boolean paid = false, paidFromTreasury = false;
         if (cost > 0) {
-            if (f != null && manager.factions().available() && manager.factions().treasuryWithdraw(factionId, cost)) paid = true;
+            if (f != null && manager.factions().available() && manager.factions().treasuryWithdraw(factionId, cost)) { paid = true; paidFromTreasury = true; }
             else if (manager.vault().available() && manager.vault().withdraw(p.getUniqueId(), cost)) paid = true;
             if (!paid) { p.sendMessage("§c[Faith] Temple cost " + (long) cost + " could not be paid (faction treasury or your balance)."); return; }
         }
         String locRef = loc.getWorld().getName() + ";" + loc.getBlockX() + ";" + loc.getBlockY() + ";" + loc.getBlockZ();
         Temple t = manager.registerTemple(religionId, factionId, locRef, tier);
-        if (t == null) { p.sendMessage("§c[Faith] Registration refused by the registry (invalid tier or religion)."); return; }
+        if (t == null) {
+            // 1.2.20: registration failed AFTER payment — full refund, queued loud if refund fails.
+            if (paid) {
+                boolean refunded = paidFromTreasury ? manager.factions().treasuryDeposit(factionId, cost)
+                        : manager.vault().deposit(p.getUniqueId(), cost);
+                if (!refunded) manager.queuePayout(paidFromTreasury ? "FACTION" : "PLAYER",
+                        paidFromTreasury ? factionId.toString() : p.getUniqueId().toString(), cost,
+                        "temple registration failed post-pay, refund failed");
+            }
+            p.sendMessage("§c[Faith] Registration refused by the registry (invalid tier or religion) — " + (long) cost + " refunded.");
+            return;
+        }
+        if (paid) manager.creditEndowment(religionId, cost, tier + " registration at " + locRef);
         p.sendMessage("§a[Faith] Registered " + tier + " of " + manager.religionName(religionId) + " at " + locRef
-                + (t.holySite() ? " §6— a HOLY SITE of the faith." : ""));
+                + (t.holySite() ? " §6— a HOLY SITE of the faith." : "")
+                + (paid ? " §7The registration cost endows " + manager.religionName(religionId) + "." : ""));
         setPageOf(p, "TEMPLES", 0);
         openTemples(p);
     }

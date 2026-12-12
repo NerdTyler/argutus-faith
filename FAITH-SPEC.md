@@ -3595,3 +3595,122 @@ FAITH_EVENT leg (type whitelist: `founded`, ⛪ render) — staged
 with this train, deployed separately by the coordinator. Suites:
 see the staged BUILD-NOTES for the counted runs. LOCAL ONLY at
 ship time: built and tested, not pushed, not deployed.
+
+## Changelog — 1.2.19 no burned money (2026-12-11)
+
+Tyler: "never let the money just disappear / make it go where it is
+meant to go." Rite offerings (cure incl. cathedral failure path,
+citizen cure, pilgrimage, blessing, bestowal, ward) land in the
+temple faction treasury; if that deposit fails the offering is
+refunded to the payer, never "consumed by the rite." Founding cost
+and temple registration remain design sinks pending Tyler's ruling;
+NPC officiation spend and state-faith rededication likewise flagged
+in the wave BUILD-NOTES, not silently rerouted.
+
+## Changelog — 1.2.20 route all sinks (2026-12-11)
+
+Tyler ruling: route all sinks to recommended recipients, no burned
+money. NPC officiation offering (bestowal 50 / cure 100 at defaults)
+pays the officiating priest's citizen purse (queued loud + daily
+retry if that credit fails). Founding 500, temple registration
+100/300/1000 and rededication 100/temple credit the faith's
+ENDOWMENT purse (`faithEndowment`, additive in faith.yml);
+registration failing after payment refunds in full (queued if the
+refund fails). Reparations shares to deleted/unreachable factions
+refund to the loser, queued loud if the refund fails. Debit ==
+credit everywhere; no amounts retuned. GUI + command announce the
+endowment recipient.
+
+## F20. Church-founded factions — a church charters a state (Tyler, 2026-12-11; IMPLEMENTED in ArgutusFaith 1.2.21)
+
+Tyler: "allow a church to found a faction too" — the church twin of
+company-founded factions, same wave. The sovereign-founding ENGINE is
+NPCs' (`NpcManager.charterTownFaction(actor, townIdOrName, govId,
+secede, dissolveCompany)`, reflective); Faith owns the faith-side law
+and surface. Temple town becomes the capital and the faith leader the
+founding ruler — those mechanics are the engine's; what Faith judges
+and records is below.
+
+**Who may charter.** Only the faith's recorded leader — its PLAYER
+founder, the §F17/§F18.2 authority shape. A leader of several faiths
+charters for their declared faith, or declares one first. A Cult of
+the State cannot charter (a state's creature founding a state), an
+inactive/faded faith cannot, and one church charters ONE faction:
+`stateFaithFactionId` on the religion record (additive codec, written
+only when set, so unchartered records are byte-identical to
+pre-1.2.21) is both the mark and the once-only gate.
+
+**Church-friendly governments** (`church-charter.governments`, default
+`[theocracy, monarchy, feudal]`, theocracy first). Reasoning:
+theocracy — the faith IS the state, and the §F9 state-faith premium /
+§F18 compliance strength apply at full force from day one; monarchy —
+a crown anointed by the church, sacred hierarchy under one
+consecrated ruler; feudal — consecrated lordship, the church as the
+realm's legitimating estate. Republics, oligarchies and technocracies
+are the company/civic road, not the church's.
+
+**Money (no burned money).** Price `church-charter.cost` = 25000
+DESIGN DEFAULT. Faith does NOT debit locally: the NPCs engine debits
+the faith ENDOWMENT (the 1.2.20 route-all-sinks purse where founding,
+temple-registration and rededication money lands) through
+`FaithManager.faithDebitEndowment(faithId, amount, reason)` and
+credits the new faction's treasury — the charter endows the faction,
+debit == credit. If founding fails after the debit, the engine
+refunds through `faithCreditEndowment`. Debit is full-or-nothing:
+absent faith, unreal amount, or insufficient endowment returns false
+with nothing moved. Tithes and rite money keep flowing exactly as
+before (temple treasury / endowment); the charter is the one bridge
+from endowment to faction treasury, and the quote states the balance
+against the price before anything moves. The engine's debit amount
+and `church-charter.cost` must agree — Faith quotes and pre-gates on
+its config; the integrator keeps the two configs in step.
+
+**Published contract for NPCs** (exact signatures on FaithManager,
+mirrored on ArgutusFaith): `faithFacts(faithId)` → Map with `name`,
+`leaderId` (founder UUID string, "" when the faith has no
+person-leader — seeded/cult), `leaderName`, `endowment`,
+`templeTownId`, plus extras `founderType`, `active`,
+`stateFaithFactionId`, `templeFactionId`, `templeLocRef`,
+`templeTier`, `charterCost`, `charterGovernments`. Faith keeps NO
+town registry (towns are NPCs'), so `templeTownId` is honestly "";
+the principal temple's (holy site first, then highest tier) holding
+faction/location/tier ride as the extras for the engine to match its
+town against. Unknown faith = empty map. NPC-founded faiths publish
+their citizen founder as leaderId, so an NPC church is charterable by
+the engine on the same contract; the player surface is leader-only.
+
+**Surface.** `/faith charter <town> <government> [secede]` — town may
+be multi-word; `secede` asks the engine for the host-land carve
+(consent/cost judged engine-side). Two-step confirm on the rite
+rails: first call quotes faith, government, price, endowment balance
+and recipient; the identical repeat within 60s forwards
+(`dissolveCompany=false` — a church is not a company). If the NPCs
+build lacks `charterTownFaction`, the refusal says so and nothing
+moves. GUI parity: hub tile "Charter a Faction" (slot 22) reads
+eligibility (leader / endowment vs price / governments / already
+chartered) and hands over the exact command — no town picker, because
+the town registry is NPCs', and Faith will not invent one.
+
+**State faith.** ONLY on engine success (house `OK:` verdict; anything
+else is not success): the religion is marked `stateFaithFactionId`
+and the new faction's settlement state faith is set to the chartering
+faith (resolved via `CHURCH_CHARTER`), so the theocracy premium and
+§F18 law see it immediately. The faction id is read from the engine
+result's UUID when named, else resolved as the one new faction led by
+the actor of the chartered government; if neither resolves, the
+success is reported, the mark is NOT laid, and the log says so —
+never a guessed mark. Registry-degraded servers refuse the charter
+outright (the mark is shared state, §F15 §10).
+
+## Changelog — 1.2.21 church-founded factions (2026-12-11)
+
+Both variants (1.2.21 / 1.2.21-hybrid1). §F20 above: Tyler's "allow a
+church to found a faction too". New `logic/ChurchCharterMath` (pure
+charter law), the NPCs reflective contract on FaithManager
+(`faithFacts` / `faithDebitEndowment` / `faithCreditEndowment`,
+mirrored on ArgutusFaith), `/faith charter` two-step surface, hub
+tile, additive `stateFaithFactionId` on Religion, `church-charter`
+config (cost 25000 DESIGN DEFAULT, governments
+theocracy/monarchy/feudal). LOCAL ONLY at ship time: built, tested,
+staged — not pushed, not deployed; the NPCs engine lands in the same
+wave and the integrator aligns the charter-cost configs.

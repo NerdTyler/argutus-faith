@@ -91,9 +91,25 @@ public final class SettlementLogic {
         if (recipients.isEmpty()) recipients.add(winner);
         if (!treasury.withdraw(loser, due)) return "FAILED: loser treasury could not pay " + due;
         List<Double> shares = FaithCoreMath.splitEvenly(due, recipients.size());
-        for (int i = 0; i < recipients.size(); i++) treasury.deposit(recipients.get(i), shares.get(i));
-        data.addEvent(now + "|REPARATIONS " + due + " from " + loser + " split across " + recipients.size() + " faction(s) of " + religionId);
-        return "REPARATIONS: " + due + " paid to " + recipients.size() + " faction(s) of " + religionId;
+        double paid = 0, refunded = 0, queued = 0;
+        for (int i = 0; i < recipients.size(); i++) {
+            double share = shares.get(i);
+            if (share <= 0) continue;
+            if (treasury.deposit(recipients.get(i), share)) { paid += share; continue; }
+            // 1.2.20 route-all-sinks: a share to a deleted/unreachable faction
+            // is REFUNDED to the loser; if even the refund fails it is QUEUED
+            // as a named liability and logged — never silently burned.
+            if (treasury.deposit(loser, share)) { refunded += share; }
+            else { data.queuePayout("FACTION", String.valueOf(loser), share,
+                    "reparations share to deleted faction " + recipients.get(i) + " refund failed", now); queued += share; }
+            data.addEvent(now + "|REPARATIONS_SHARE_FAILED share=" + share + " to=" + recipients.get(i)
+                    + " refundedToLoser=" + (queued == 0 || refunded > 0));
+        }
+        data.addEvent(now + "|REPARATIONS " + due + " from " + loser + " split across " + recipients.size() + " faction(s) of " + religionId
+                + " paid=" + paid + " refunded=" + refunded + " queued=" + queued);
+        return "REPARATIONS: " + paid + " paid to " + recipients.size() + " faction(s) of " + religionId
+                + (refunded > 0 ? "; " + refunded + " refunded to the loser (recipient unreachable)" : "")
+                + (queued > 0 ? "; " + queued + " QUEUED for refund (see pending payouts)" : "");
     }
 
     /** Marker string NPCs consumes via pendingPrisonerReleases() (§F11.4: co-religionists freed FIRST). */

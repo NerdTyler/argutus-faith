@@ -6,6 +6,7 @@ import com.argutus.faith.hook.FaithEvents;
 import com.argutus.faith.hook.NpcsHook;
 import com.argutus.faith.hook.RacesHook;
 import com.argutus.faith.hook.VaultHook;
+import com.argutus.faith.logic.ChurchCharterMath;
 import com.argutus.faith.logic.ComplianceMath;
 import com.argutus.faith.logic.CorruptionStance;
 import com.argutus.faith.logic.CureMath;
@@ -758,6 +759,263 @@ public final class FaithManager {
     public FactionsHook factions() { return factions; }
     public NpcsHook npcs() { return npcs; }
     public VaultHook vault() { return vault; }
+
+    // ---- 1.2.20 route-all-sinks (Tyler: route all, no burned money) ----
+    /** Credit a faith's endowment purse (founding/temple/rededication recipient). */
+    public void creditEndowment(String religionId, double amount, String why) {
+        if (amount <= 0 || religionId == null || religionId.isEmpty()) return;
+        data.creditEndowment(religionId, amount);
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_CREDIT faith=" + religionId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(religionId)) + " why=" + why);
+        save();
+    }
+    public double endowmentOf(String religionId) { return data.endowmentOf(religionId); }
+
+    // ---- §F20 (1.2.21) church-founded factions: the NPCs reflective contract ----
+    // NPCs' charter engine reads/debits the faith through these three
+    // methods (exact signatures, house String/double/Map shapes). The
+    // endowment is the 1.2.20 route-all-sinks purse: founding, temple
+    // registration and rededication money lands there; a charter debits
+    // it and the CALLER (NPCs) credits the new faction's treasury —
+    // debit == credit, never burned. Tithes/rite money keep landing in
+    // the temple treasury / endowment exactly as before; the charter is
+    // the one bridge from endowment to faction treasury.
+
+    public double churchCharterCost() {
+        double c = cfg().getDouble("church-charter.cost", ChurchCharterMath.DEFAULT_COST);
+        return ChurchCharterMath.validAmount(c) ? c : ChurchCharterMath.DEFAULT_COST;
+    }
+
+    public List<String> churchCharterGovernments() {
+        return ChurchCharterMath.allowedGovernments(cfg().getStringList("church-charter.governments"));
+    }
+
+    /** Principal temple of a faith: holy site first, then highest tier. Null when templeless. */
+    private Temple principalTemple(String faithId) {
+        Temple best = null; int bestScore = -1;
+        for (Temple t : data.templesOfFaith(faithId)) {
+            int score = (t.holySite() ? 10 : 0) + switch (t.tier() == null ? "" : t.tier().toUpperCase()) {
+                case "CATHEDRAL" -> 3; case "TEMPLE" -> 2; default -> 1;
+            };
+            if (score > bestScore) { bestScore = score; best = t; }
+        }
+        return best;
+    }
+
+    /**
+     * §F20 published facts for NPCs (reflective). Contract keys:
+     * name, leaderId (founder UUID string, "" when the faith has no
+     * person-leader — seeded/cult), leaderName, endowment,
+     * templeTownId. Faith keeps NO town registry (towns are NPCs'), so
+     * templeTownId is honestly "" — the principal temple's holding
+     * faction / location / tier ride as EXTRA keys
+     * (templeFactionId/templeLocRef/templeTier) for the engine to match
+     * its town against, plus founderType/active/stateFaithFactionId/
+     * charterCost/charterGovernments. Unknown faith = empty map.
+     */
+    public java.util.Map<String, Object> faithFacts(String faithId) {
+        java.util.Map<String, Object> out = new LinkedHashMap<>();
+        Religion r = faithId == null ? null : religion(faithId);
+        if (r == null) return out;
+        String leaderId = "";
+        if (("PLAYER".equals(r.founderType()) || "NPC".equals(r.founderType()))
+                && r.founderId() != null && !r.founderId().isBlank()) {
+            try { leaderId = UUID.fromString(r.founderId().trim()).toString(); }
+            catch (IllegalArgumentException ignored) { /* a non-UUID founder names no leader */ }
+        }
+        String leaderName = founderDisplayName(r.founderType(), r.founderId());
+        Temple principal = principalTemple(r.id());
+        out.put("name", r.name());
+        out.put("leaderId", leaderId);
+        out.put("leaderName", leaderName == null ? "" : leaderName);
+        out.put("endowment", data.endowmentOf(r.id()));
+        out.put("templeTownId", "");
+        out.put("founderType", r.founderType());
+        out.put("active", r.active());
+        out.put("stateFaithFactionId", r.stateFaithFactionId());
+        out.put("templeFactionId", principal == null ? "" : principal.factionId().toString());
+        out.put("templeLocRef", principal == null ? "" : principal.locRef());
+        out.put("templeTier", principal == null ? "" : principal.tier());
+        out.put("charterCost", churchCharterCost());
+        out.put("charterGovernments", churchCharterGovernments());
+        return out;
+    }
+
+    /**
+     * §F20 debit the faith endowment (NPCs charter engine). False —
+     * with NOTHING moved — when the faith is absent, the amount is not
+     * a real positive sum, or the endowment cannot cover it in full.
+     * On true the caller MUST route the sum to its named recipient
+     * (the chartered faction's treasury); the log names the reason so
+     * the recipient is on record. Never a burn.
+     */
+    public boolean faithDebitEndowment(String faithId, double amount, String reason) {
+        if (faithId == null || religion(faithId) == null) return false;
+        if (!data.debitEndowment(faithId, amount)) return false;
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_DEBIT faith=" + faithId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(faithId)) + " why=" + reason);
+        plugin.getLogger().info("[Faith] endowment debit faith=" + faithId + " amount=" + fmt(amount)
+                + " balance=" + fmt(data.endowmentOf(faithId)) + " recipient/reason=" + reason);
+        save();
+        return true;
+    }
+
+    /** §F20 refund path: credit the endowment back (e.g. a charter that failed after debit). False when the faith is absent or the amount is unreal. */
+    public boolean faithCreditEndowment(String faithId, double amount, String reason) {
+        if (faithId == null || religion(faithId) == null || !ChurchCharterMath.validAmount(amount)) return false;
+        data.creditEndowment(faithId, amount);
+        data.addEvent(System.currentTimeMillis() + "|ENDOWMENT_CREDIT faith=" + faithId
+                + " amount=" + fmt(amount) + " balance=" + fmt(data.endowmentOf(faithId)) + " why=" + reason);
+        plugin.getLogger().info("[Faith] endowment credit faith=" + faithId + " amount=" + fmt(amount)
+                + " balance=" + fmt(data.endowmentOf(faithId)) + " reason=" + reason);
+        save();
+        return true;
+    }
+
+    /** Faiths whose recorded leader (PLAYER founder) is this actor. */
+    private List<String> ledFaithIds(UUID actor) {
+        List<String> out = new ArrayList<>();
+        if (actor == null) return out;
+        for (Religion r : data.religions.values())
+            if ("PLAYER".equals(r.founderType()) && actor.toString().equals(r.founderId())) out.add(r.id());
+        return out;
+    }
+
+    /** The actor's charter faith id, "" = leads none, null = leads several undeclared (ambiguous). */
+    private String charterFaithOf(UUID actor) {
+        return ChurchCharterMath.pickLedFaith(ledFaithIds(actor), playerFaithOf(actor));
+    }
+
+    /** One-line charter eligibility readout (GUI tile + quote share it). */
+    public String churchCharterStatus(Player p) {
+        if (p == null) return "FAILED: no player";
+        String faithId = charterFaithOf(p.getUniqueId());
+        if (faithId == null)
+            return "You lead several faiths — declare the chartering one as your faith first (/faith join <id>), then charter.";
+        if (faithId.isEmpty())
+            return "Only a faith's recorded leader may charter a faction for the church (§F20) — you lead no faith.";
+        Religion r = religion(faithId);
+        if (r == null) return "FAILED: your faith record is unavailable.";
+        if (!r.stateFaithFactionId().isEmpty())
+            return r.name() + " has already chartered its faction (" + r.stateFaithFactionId() + ") — one sovereign founding per church.";
+        return r.name() + ": endowment " + fmt(data.endowmentOf(faithId)) + " of " + fmt(churchCharterCost())
+                + " needed; church-friendly governments " + churchCharterGovernments()
+                + ". Charter with: /faith charter <town> <government> [secede] (first call quotes, repeat confirms).";
+    }
+
+    /**
+     * §F20 quote (two-step confirm, first step): the refusal, or the
+     * exact terms. Nothing moves on a quote.
+     */
+    public String churchCharterQuote(Player p, String town, String gov, boolean secede) {
+        if (p == null) return "FAILED: no player";
+        String refusal = sharedRefusal(); if (refusal != null) return refusal;
+        String faithId = charterFaithOf(p.getUniqueId());
+        if (faithId == null)
+            return "FAILED: you lead several faiths — declare the chartering one as your faith first (/faith join <id>).";
+        Religion r = faithId.isEmpty() ? null : religion(faithId);
+        String verdict = ChurchCharterMath.refusal(
+                cfg().getBoolean("church-charter.enabled", true), r != null,
+                r != null && r.active(), r != null && r.isCult(),
+                r != null && !r.stateFaithFactionId().isEmpty(), town, gov,
+                churchCharterGovernments(), r == null ? 0 : data.endowmentOf(faithId), churchCharterCost());
+        if (verdict != null) return verdict;
+        return "Charter " + town + " as a " + ChurchCharterMath.normalizeGov(gov) + " faction for " + r.name()
+                + (secede ? ", SECEDING from its host land" : "")
+                + ": " + fmt(churchCharterCost()) + " leaves the faith endowment (balance "
+                + fmt(data.endowmentOf(faithId)) + ") and endows the new faction's treasury — never burned. "
+                + r.name() + " becomes its state faith. Nothing is charged yet: repeat the identical command within 60 seconds to charter.";
+    }
+
+    /**
+     * §F20 perform (second step): re-judge every gate, forward to the
+     * NPCs engine reflectively (dissolveCompany=false — a church is not
+     * a company), and ONLY on success mark the religion
+     * stateFaithFactionId + set the new faction's state faith. Faith
+     * does not debit locally: the engine debits via
+     * faithDebitEndowment and credits the faction treasury, refunding
+     * via faithCreditEndowment if founding then fails — one debit, one
+     * credit, no double charge.
+     */
+    public String charterChurchFaction(Player p, String town, String gov, boolean secede) {
+        String quote = churchCharterQuote(p, town, gov, secede);
+        if (quote.startsWith("FAILED")) return quote;
+        String faithId = charterFaithOf(p.getUniqueId());
+        Religion r = religion(faithId);
+        Set<UUID> before = new HashSet<>();
+        if (factions.available()) for (FactionsHook.FactionInfo f : factions.allFactions()) before.add(f.id());
+        String result = npcs.charterTownFaction(p.getUniqueId(), town, ChurchCharterMath.normalizeGov(gov), secede, false);
+        if (result == null)
+            return "FAILED: the NPCs charter engine (charterTownFaction) is not present in this ArgutusNpcs build — "
+                    + "no charter was attempted and no endowment moved (§F20).";
+        if (!ChurchCharterMath.success(result))
+            return result.startsWith("FAILED") ? result : "FAILED: " + result;
+        UUID factionId = ChurchCharterMath.extractUuid(result);
+        if (factionId == null && factions.available()) {
+            List<ChurchCharterMath.Candidate> after = new ArrayList<>();
+            for (FactionsHook.FactionInfo f : factions.allFactions())
+                after.add(new ChurchCharterMath.Candidate(f.id(), f.leader(), f.governmentId()));
+            factionId = ChurchCharterMath.pickNewFaction(before, after, p.getUniqueId(), gov);
+        }
+        if (factionId == null) {
+            plugin.getLogger().warning("[Faith] church charter SUCCEEDED per NPCs but the new faction id could not be resolved"
+                    + " faith=" + faithId + " town=" + town + " result=" + result
+                    + " — stateFaithFactionId NOT marked; set the state faith by hand if needed.");
+            data.addEvent(System.currentTimeMillis() + "|CHURCH_CHARTER faith=" + faithId + " town=" + town
+                    + " gov=" + ChurchCharterMath.normalizeGov(gov) + " faction=UNRESOLVED");
+            save();
+            return result + " (Faith could not resolve the new faction's id, so the state-faith mark was not laid — see server log.)";
+        }
+        r.setStateFaithFactionId(factionId.toString());
+        refreshSettlement(factionId);
+        FactionSettlement s = data.settlementOrCreate(factionId);
+        s.setPreviousFaith(s.stateFaith());
+        s.setStateFaith(faithId);
+        s.setLastSwitchAt(System.currentTimeMillis());
+        MigrationLogic.resolvePending(s, "CHURCH_CHARTER", System.currentTimeMillis());
+        data.addEvent(System.currentTimeMillis() + "|CHURCH_CHARTER faith=" + faithId + " town=" + town
+                + " gov=" + ChurchCharterMath.normalizeGov(gov) + " faction=" + factionId
+                + (secede ? " secede=true" : ""));
+        save();
+        return result + " " + r.name() + " is now the state faith of the chartered faction.";
+    }
+    /** Queue a failed credit as a named liability + loud log; retried daily. */
+    public void queuePayout(String kind, String target, double amount, String reason) {
+        if (amount <= 0) return;
+        data.queuePayout(kind, target, amount, reason, System.currentTimeMillis());
+        plugin.getLogger().warning("[Faith] PAYOUT QUEUED kind=" + kind + " target=" + target
+                + " amount=" + fmt(amount) + " reason=" + reason + " — will retry daily, money is NOT burned.");
+        save();
+    }
+    /** Daily retry of queued payouts; successes leave the queue, failures stay + log. */
+    public void retryPendingPayouts() {
+        if (data.pendingPayouts.isEmpty()) return;
+        java.util.List<String> keep = new java.util.ArrayList<>();
+        for (String line : data.pendingPayouts) {
+            String[] p = line.split("\\|", -1);
+            boolean done = false;
+            try {
+                double amt = Double.parseDouble(p[2]);
+                done = switch (p[0]) {
+                    case "FACTION" -> factions.available() && factions.treasuryDeposit(UUID.fromString(p[1]), amt);
+                    case "PRIEST" -> npcs.available() && npcs.depositCitizenPurse(UUID.fromString(p[1]), amt);
+                    case "PLAYER" -> vault.available() && vault.deposit(UUID.fromString(p[1]), amt);
+                    default -> false;
+                };
+                if (done) plugin.getLogger().info("[Faith] queued payout settled: " + line);
+            } catch (RuntimeException e) { done = false; }
+            if (!done) keep.add(line);
+        }
+        data.pendingPayouts.clear(); data.pendingPayouts.addAll(keep);
+        if (!keep.isEmpty()) plugin.getLogger().warning("[Faith] " + keep.size() + " payout(s) still queued (credit still failing).");
+        save();
+    }
+    /** Pay the officiating priest; queue loud if the purse credit fails. */
+    private void payPriest(UUID priestId, double amount, String rite) {
+        if (amount <= 0) return;
+        if (npcs.available() && npcs.depositCitizenPurse(priestId, amount)) return;
+        queuePayout("PRIEST", String.valueOf(priestId), amount, "NPC officiation " + rite + " priest purse credit failed");
+    }
     public RacesHook races() { return races; }
     public ArtifactsHook artifacts() { return artifacts; }
     public com.argutus.faith.hook.SorceryHook sorcery() { return sorcery; }
@@ -1749,6 +2007,8 @@ public final class FaithManager {
                 continue;
             }
             if (!target.isEmpty() && factions.available() && factions.treasuryWithdraw(factionId, perTemple)) {
+                // 1.2.20: rededication money endows the NEW faith, never burned.
+                data.creditEndowment(target, perTemple);
                 t.setReligionId(target); t.setContested(false); t.setOccupied(false); rededicated++;
             } else if (!t.religionId().isEmpty()) { t.setContested(true); contested++; }
         }
@@ -1772,7 +2032,7 @@ public final class FaithManager {
         data.addEvent(now + "|STATE_FAITH_SWITCH faction=" + factionId + " " + oldFaith + " -> " + target + " via " + how);
         save();
         return "OK: state faith now " + (target.isEmpty() ? "<none>" : religionName(target))
-                + "; rededicated=" + rededicated + ", contested=" + contested
+                + "; rededicated=" + rededicated + (rededicated > 0 ? " (rededication paid into the " + religionName(target) + " endowment)" : "") + ", contested=" + contested
                 + (occupiedKept > 0 ? ", " + occupiedKept + " holy site(s) kept OCCUPIED for the original faith (R53)" : "")
                 + (remnant ? ", LOYALIST_REMNANT formed" : "");
     }
@@ -2103,10 +2363,15 @@ public final class FaithManager {
         return false;
     }
 
-    private String depositOffering(Temple temple, double amount) {
-        if (amount > 0 && factions.available() && factions.treasuryDeposit(temple.factionId(), amount))
+    /** No burned money (Tyler 2026-12-11): offering lands in the temple
+     *  faction treasury; if that deposit fails it is refunded to the
+     *  payer, never consumed. */
+    private String depositOffering(Temple temple, double amount, java.util.UUID payer) {
+        if (amount <= 0) return "";
+        if (temple != null && factions.available() && factions.treasuryDeposit(temple.factionId(), amount))
             return " The offering was deposited into the temple faction's treasury.";
-        return " The offering was consumed by the rite.";
+        if (payer != null) vault.deposit(payer, amount);
+        return " The temple treasury could not receive the offering, so it was returned to the payer.";
     }
 
     /** Theocracy bonus: cure prestige accrues to the temple's faction, once per patient per window. */
@@ -2231,13 +2496,14 @@ public final class FaithManager {
             data.addEvent(now + "|CURE_FAILED faith=" + rel.id() + " patient=" + patient.getName() + " tier=" + required);
             save();
             return "FAILED: the rite fails — but the sun feels weaker on your skin, for a time."
-                    + " The offering of " + fmt(amount) + " was consumed.";
+                    + " The offering of " + fmt(amount) + " was given to the temple."
+                    + depositOffering(temple, amount, patient.getUniqueId());
         }
         if (!races.cureCurableSubrace(patient.getUniqueId())) {
             if (amount > 0) vault.deposit(patient.getUniqueId(), amount); // refund — the curse would not lift
             return "FAILED: the rite could not lift the curse — the offering was returned.";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, patient.getUniqueId());
         grantCurePrestige(temple, patient.getUniqueId(), now);
         // §F13.7 (R49): the cure is PROVISIONAL — CURED-UNCONFIRMED until the
         // confirmation pilgrimage is walked inside the deadline.
@@ -2355,7 +2621,7 @@ public final class FaithManager {
         addCureDriftStep(citizenId, temple.religionId(), 50.0);
         markCuredUnconfirmed(PilgrimState.citizenKey(citizenId), cname,
                 rel.id(), temple.tier() + " of " + rel.name(), now, subrace);
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         grantCurePrestige(temple, citizenId, now);
         data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname + " subrace=" + subrace
                 + " tier=" + required + " offering=" + fmt(amount) + " paid-by-officiant"
@@ -2786,7 +3052,7 @@ public final class FaithManager {
             if (!vault.available()) return "FAILED: the offering cannot be paid — no economy is available.";
             if (!vault.withdraw(p.getUniqueId(), amount))
                 return "FAILED: you cannot pay the offering of " + fmt(amount) + " (offer 0 is always allowed — the journey is the cost).";
-            depositOffering(dest, amount);
+            depositOffering(dest, amount, p.getUniqueId());
         }
         dest.addPilgrimTraffic(1);
         data.addEvent(now + "|PILGRIMAGE_RITE pilgrim=" + p.getName() + " at " + dest.tier() + "@" + dest.locRef()
@@ -3300,7 +3566,7 @@ public final class FaithManager {
             if (!vault.withdraw(recipient.getUniqueId(), amount))
                 return "FAILED: " + recipient.getName() + " cannot pay the blessing offering of " + fmt(amount) + ".";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, recipient.getUniqueId());
         long now = System.currentTimeMillis();
         long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
@@ -3345,7 +3611,7 @@ public final class FaithManager {
             if (!vault.withdraw(officiant.getUniqueId(), amount))
                 return "FAILED: citizens cannot pay — you, the officiant, must cover the offering of " + fmt(amount) + ".";
         }
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         long now = System.currentTimeMillis();
         long until = PilgrimageMath.blessingUntil(now, cfg().getLong("blessing.days", 30));
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
@@ -3535,7 +3801,7 @@ public final class FaithManager {
             if (pb.amount() > 0) vault.deposit(recipient.getUniqueId(), pb.amount()); // full refund — the gift would not take root
             return "FAILED: the gift would not take root — the offering was returned in full.";
         }
-        String depositNote = temple == null ? " The offering was consumed by the rite." : depositOffering(temple, pb.amount());
+        String depositNote = depositOffering(temple, pb.amount(), recipient.getUniqueId());
         String sireName = plugin.getServer().getOfflinePlayer(pb.officiant()).getName();
         if (sireName == null || sireName.isEmpty()) sireName = pb.officiant().toString();
         long now = System.currentTimeMillis();
@@ -3679,7 +3945,7 @@ public final class FaithManager {
             return "FAILED: the gift would not take root — the citizen's record could not be updated, and your offering was returned.";
         }
         addCureDriftStep(citizenId, rel.id(), 100.0); // the FULL step at the rite (§F14.3)
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         data.addEvent(System.currentTimeMillis() + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
                 + " sire=" + officiant.getName() + " temple=TEMPLE offering=" + fmt(amount) + " paid-by=officiant");
         save();
@@ -3774,7 +4040,7 @@ public final class FaithManager {
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.playerKey(recipient.getUniqueId()));
         st.setDisplayName(recipient.getName());
         st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, recipient.getUniqueId());
         wardSweep(recipient.getLocation(), recipient);
         data.addEvent(now + "|WARD faith=" + rel.id() + " recipient=" + recipient.getName()
                 + " form=" + form.name() + " until=" + until);
@@ -3820,7 +4086,7 @@ public final class FaithManager {
         PilgrimState st = data.pilgrimOrCreate(PilgrimState.citizenKey(citizenId));
         st.setDisplayName(cname);
         st.setWardFaith(rel.id()); st.setWardUntil(until); st.setWardForm(form.name());
-        String depositNote = depositOffering(temple, amount);
+        String depositNote = depositOffering(temple, amount, officiant.getUniqueId());
         org.bukkit.entity.LivingEntity embodied = citizenEntity(citizenId);
         if (embodied != null) wardSweep(embodied.getLocation(), embodied);
         data.addEvent(now + "|WARD_CITIZEN faith=" + rel.id() + " citizen=" + cname
@@ -3851,7 +4117,8 @@ public final class FaithManager {
      * curing church; blessing and ward are NEVER auto-worked (no
      * demand signal; the ward's 30 minutes cannot meet a daily
      * cadence). The offering is drawn from the temple faction's
-     * treasury and SPENT, never re-deposited. Every willingness
+     * treasury and paid into the officiating priest's purse
+     * (1.2.20 route-all-sinks; queued loud if that credit fails). Every willingness
      * axis, standing and consent rule that binds a player officiant
      * binds the priest identically; skipped candidates log nothing.
      * Runs in runDaily AFTER citizenConfirmationDaily (yesterday's
@@ -3928,13 +4195,15 @@ public final class FaithManager {
                     double amount = bestowalAmount();
                     if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
                     if (!npcs.setCitizenSubrace(cand.id(), "VAMPIRE")) {
-                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount); // the write failed — the treasury is made whole
+                        if (amount > 0 && !factions.treasuryDeposit(temple.factionId(), amount))
+                            queuePayout("FACTION", String.valueOf(temple.factionId()), amount, "NPC bestowal write failed, treasury refund failed");
                         continue;
                     }
+                    payPriest(priest.id(), amount, "bestowal"); // 1.2.20: offering -> priest purse
                     addCureDriftStep(cand.id(), rel.id(), 100.0);
                     data.npcSireBestowalAt.put(priest.id(), now);
                     data.addEvent(now + "|BESTOWAL_CITIZEN faith=" + rel.id() + " citizen=" + cname
-                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName + " (NPC priest) paid-by=temple-treasury");
+                            + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName + " (NPC priest) paid-by=temple-treasury paid-to=priest-purse");
                     worked.add(cand.id());
                     done++;
                     break; // the working priest is now on his sire cooldown — this temple's bestowals are done for the pass
@@ -3947,9 +4216,11 @@ public final class FaithManager {
                             cfg().getDouble("cure.mission-multiplier", 0.5));
                     if (amount > 0 && (!factions.available() || !factions.treasuryWithdraw(temple.factionId(), amount))) continue;
                     if (!npcs.setCitizenSubrace(cand.id(), "")) {
-                        if (amount > 0) factions.treasuryDeposit(temple.factionId(), amount);
+                        if (amount > 0 && !factions.treasuryDeposit(temple.factionId(), amount))
+                            queuePayout("FACTION", String.valueOf(temple.factionId()), amount, "NPC cure write failed, treasury refund failed");
                         continue;
                     }
+                    payPriest(priest.id(), amount, "cure"); // 1.2.20: offering -> priest purse
                     addCureDriftStep(cand.id(), rel.id(), 50.0);
                     markCuredUnconfirmed(PilgrimState.citizenKey(cand.id()), cname,
                             rel.id(), temple.tier() + " of " + rel.name(), now, cand.curableSubrace());
@@ -3957,7 +4228,7 @@ public final class FaithManager {
                     data.addEvent(now + "|CURE_CITIZEN faith=" + rel.id() + " citizen=" + cname
                             + " subrace=" + cand.curableSubrace()
                             + " tier=TEMPLE offering=" + fmt(amount) + " officiant=" + priestName
-                            + " (NPC priest) paid-by=temple-treasury (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
+                            + " (NPC priest) paid-by=temple-treasury paid-to=priest-purse (PROVISIONAL — confirmation pilgrimage owed, §F13.7)");
                     worked.add(cand.id());
                     done++;
                 }
@@ -4080,6 +4351,7 @@ public final class FaithManager {
     /** Daily 04:00 Detroit processing (house watermark pattern, same as ArgutusNpcs). */
     public void runDaily(String today) {
         plugin.getLogger().info("ArgutusFaith daily processing for " + today);
+        retryPendingPayouts(); // 1.2.20: queued credits retry daily, never burned
         publishRegistrySummary();
         runMigration();
         long now = System.currentTimeMillis();

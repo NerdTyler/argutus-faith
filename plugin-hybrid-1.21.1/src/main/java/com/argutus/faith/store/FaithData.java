@@ -54,6 +54,32 @@ public final class FaithData {
     public final Map<UUID, String> conversionPressure = new LinkedHashMap<>();
     /** §F18.3 warning bands already sent per ledger entry — "templeUuid|challengerFaith" -> highest band (25/50/75) warned. */
     public final Map<String, Integer> conversionWarnings = new LinkedHashMap<>();
+    /** 1.2.20 route-all-sinks: faith endowment purse — religionId -> balance.
+     *  Founding / temple-registration / rededication money lands HERE (the
+     *  faith's own endowment), never burned. Additive; absent in old saves. */
+    public final Map<String, Double> faithEndowment = new LinkedHashMap<>();
+    /** 1.2.20: queued payouts whose credit failed — "kind|target|amount|reason|epochMillis".
+     *  kind: FACTION (treasury) | PRIEST (citizen purse) | PLAYER (vault).
+     *  Retried daily; a queued line is a named liability, never a burn. */
+    public final List<String> pendingPayouts = new ArrayList<>();
+
+    public double endowmentOf(String religionId) { return faithEndowment.getOrDefault(religionId, 0.0); }
+    public void creditEndowment(String religionId, double amount) {
+        if (religionId == null || religionId.isEmpty() || amount <= 0) return;
+        faithEndowment.merge(religionId, amount, Double::sum);
+    }
+    /** §F20: debit the endowment in full or not at all (ChurchCharterMath.debitable). */
+    public boolean debitEndowment(String religionId, double amount) {
+        if (religionId == null || religionId.isEmpty()
+                || !com.argutus.faith.logic.ChurchCharterMath.debitable(endowmentOf(religionId), amount))
+            return false;
+        faithEndowment.put(religionId, endowmentOf(religionId) - amount);
+        return true;
+    }
+    public void queuePayout(String kind, String target, double amount, String reason, long now) {
+        if (amount <= 0) return;
+        pendingPayouts.add(kind + "|" + target + "|" + amount + "|" + String.valueOf(reason).replace('|','/') + "|" + now);
+    }
 
     /** 1.2.16 (§F15 settlement shards): true once settlements live in the shared
      *  registry — FaithStore then writes NO settlements section to faith.yml.
@@ -143,6 +169,9 @@ public final class FaithData {
         conversionPressure.forEach((k, v) -> cvp.add(k + "|" + v)); m.put("conversion-pressure", cvp);
         List<String> cvw = new ArrayList<>();
         conversionWarnings.forEach((k, v) -> cvw.add(k + "|" + v)); m.put("conversion-warnings", cvw);
+        List<String> fe = new ArrayList<>();
+        faithEndowment.forEach((k, v) -> fe.add(k + "|" + v)); m.put("faith-endowment", fe);
+        m.put("pending-payouts", new ArrayList<>(pendingPayouts));
         m.put("last-daily", lastDailyDate); m.put("heresy-seq", heresySeq);
         return m;
     }
@@ -202,6 +231,12 @@ public final class FaithData {
             if (p.length == 2) try { d.npcSireBestowalAt.put(UUID.fromString(p[0]), Long.parseLong(p[1])); }
             catch (IllegalArgumentException ignored) {}
         }
+        if (m.get("faith-endowment") instanceof List<?> l) for (Object o : l) {
+            String s = String.valueOf(o); int i = s.lastIndexOf('|');
+            if (i > 0) try { d.faithEndowment.put(s.substring(0, i), Double.parseDouble(s.substring(i + 1))); }
+            catch (NumberFormatException ignored) {}
+        }
+        if (m.get("pending-payouts") instanceof List<?> l) for (Object o : l) d.pendingPayouts.add(String.valueOf(o));
         d.lastDailyDate = String.valueOf(m.getOrDefault("last-daily", ""));
         d.heresySeq = m.get("heresy-seq") instanceof Number n ? n.intValue() : 0;
         return d;
